@@ -62,7 +62,7 @@ def contracts(schema, migrations):
     return before, expected, changes, texts
 
 
-def migrate(query, schema, migrations, *, apply=True):
+def migrate(query, schema, migrations, *, apply=True, plan_only=False):
     baseline, expected, changes, texts = contracts(schema, migrations)
     db_objects = {(row['type'], row['name']) for row in query(
         "SELECT type,name FROM sqlite_schema WHERE type IN ('table','index') ORDER BY type,name")[0]}
@@ -97,6 +97,8 @@ def migrate(query, schema, migrations, *, apply=True):
             continue
         present = changes[name] and all(remote.get(obj) == value for obj, value in changes[name].items())
         missing.append((name, sql, name in LEGACY_MIGRATIONS and present))
+    if plan_only:
+        return [{'name': name, 'action': 'adopt' if adopted else 'apply'} for name, _, adopted in missing]
     if not apply:
         if any(not adopted for _, _, adopted in missing):
             raise SchemaError('Required D1 migrations are missing')

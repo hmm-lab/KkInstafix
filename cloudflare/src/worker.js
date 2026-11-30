@@ -210,6 +210,9 @@ const worker = {
     if(claim==='busy')return json({error:'Update is still processing'},503,{'Retry-After':'5'});
     if(claim==='duplicate')return json({ok:true,duplicate:true});
     const ctx={sent:false,updateId:update.update_id,operation_id:'update:'+update.update_id,budget:env.INVOCATION_BUDGET};
+    if (releaseNonce.test(env.RELEASE_DRILL??'') && String(update.message?.chat?.id)===String(env.RELEASE_CHAT_ID)) {
+      ctx.releaseDrill={id:env.RELEASE_DRILL,build:build(env)};
+    }
     try {
       const tg=new Telegram(await unseal(config.token_cipher,env.CONFIG_KEY),env.REQUEST_FETCH??fetch);
       tg.username=config.username;
@@ -238,7 +241,15 @@ const worker = {
       return json({error:'Temporarily unavailable'},503,code===429?{'Retry-After':String(error.retryAfter??30)}:{});
     }
   },
-  async scheduled(_event,env) {const store=new Store(env.DB,new JsonCache(caches.default,undefined,undefined,env.INVOCATION_BUDGET));await store.cleanup(now());await runHealthChecks(store,{stamp:now(),net:env.REQUEST_FETCH??fetch,batchSize:2});},
+  async scheduled(_event,env) {
+    const store=new Store(env.DB,new JsonCache(caches.default,undefined,undefined,env.INVOCATION_BUDGET));
+    const stamp=now();
+    await store.cleanup(stamp);
+    const {checked}=await runHealthChecks(store,{stamp,net:env.REQUEST_FETCH??fetch,batchSize:2});
+    if (checked && releaseNonce.test(env.RELEASE_DRILL??'')) {
+      await store.stmt('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)','cron:'+env.RELEASE_DRILL,build(env),stamp).run();
+    }
+  },
 };
 
 export default {

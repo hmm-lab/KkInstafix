@@ -24,14 +24,15 @@ const bootstrap='private-test-setup-key-32-characters';
 const adminKey='private-test-admin-key-32-characters';
 const releaseChat=-9001;
 const releaseBuild='a'.repeat(40);
+const releaseDrill='d'.repeat(32);
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token='123456:abcdefghijklmnopqrstuvwxyz123456789';
 const providerCalls=[];let providerResponse=null;
 const calls=[];let failure=null,editFailure=null,deleteFail=false,backup={};
-const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
+const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   // The installed workerd binary supports compatibility through 2026-08-06.
   compatibilityDate:'2026-08-06',d1Databases:{DB:'kkinstafix-test'},
-  bindings:{CONFIG_KEY:'a1'.repeat(32),SETUP_HASH:hash(bootstrap),ADMIN_HASH:hash(adminKey),RELEASE_CHAT_ID:String(releaseChat),RELEASE_BUILD:releaseBuild,WEBHOOK_SECRET:'webhook-test-secret',WEBHOOK_URL:'https://bot.example/webhook'},
+  bindings:{CONFIG_KEY:'a1'.repeat(32),SETUP_HASH:hash(bootstrap),ADMIN_HASH:hash(adminKey),RELEASE_CHAT_ID:String(releaseChat),RELEASE_BUILD:releaseBuild,RELEASE_DRILL:releaseDrill,WEBHOOK_SECRET:'webhook-test-secret',WEBHOOK_URL:'https://bot.example/webhook'},
   outboundService:async request=>{
     const url=new URL(request.url);
     if(url.host!=='api.telegram.org'&&providerResponse){providerCalls.push(url.href);return providerResponse(url);}
@@ -1752,6 +1753,42 @@ test('the release check requires the configured Telegram chat and a delivered re
   assert.equal((await update(body)).response.status,200);
   assert.match(calls.find(call=>call.method==='sendMessage').data.text,new RegExp(releaseBuild));
   assert.deepEqual(await status(),{build:releaseBuild,confirmed:true});
+});
+
+test('staging records a representative full restore in the same transaction', async () => {
+  const store=new Store(db);
+  const key='restore:'+releaseDrill;
+  const evidence=()=>store.stmt('SELECT build FROM release_checks WHERE nonce=?',key).first();
+  const user_settings=Array.from({length:500},(_,n)=>({
+    user_id:8000000000+n,chat_id:releaseChat,key:'sender_mode',value:'first_name'
+  }));
+  const importFile=()=>update(message('/import',7,releaseChat,{document:{file_id:'backup'}}));
+  backup={version:1,chat_id:releaseChat,user_settings};
+  await importFile();
+  assert.equal(await evidence(),null);
+  backup=await store.export(releaseChat);
+  assert.ok(Buffer.byteLength(JSON.stringify(backup))>=32768);
+  await store.stmt('DELETE FROM user_settings WHERE chat_id=?',releaseChat).run();
+  await importFile();
+  assert.deepEqual(await evidence(),{build:releaseBuild});
+  assert.equal((await store.export(releaseChat)).user_settings.length,500);
+});
+
+test('the staging schedule records evidence after cleanup and a provider probe', async () => {
+  const store=new Store(db);
+  const now=Math.floor(Date.now()/1000);
+  await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','expired-evidence',releaseBuild,now-90000).run();
+  await store.stmt('DELETE FROM provider_probe_cursor').run();
+  providerResponse=()=>publicCard();
+  try {
+    const response=await mf.dispatchFetch('https://bot.example/cdn-cgi/handler/scheduled?cron=17+*+*+*+*');
+    assert.equal(response.status,200);
+    assert.deepEqual(await store.stmt('SELECT build FROM release_checks WHERE nonce=?','cron:'+releaseDrill).first(),{build:releaseBuild});
+    assert.equal(await store.stmt('SELECT ts FROM release_checks WHERE nonce=?','expired-evidence').first(),null);
+    assert.ok(await store.stmt('SELECT 1 FROM provider_health WHERE checked_at>=?',now).first());
+  } finally {
+    providerResponse=null;
+  }
 });
 
 test('all-quarantined automatic fallback uses the original and respects fallback-off', async () => {

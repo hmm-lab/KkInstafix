@@ -14,7 +14,7 @@ const backupTables = {
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validUserId = id => Number.isSafeInteger(id) && id > 0;
 
-export async function importBackup(msg, store, tg, reply, budget, updateId) {
+export async function importBackup(msg, store, tg, reply, {budget, updateId, releaseDrill}) {
   const receipt = await store.stmt('SELECT reply FROM backup_restore_receipts WHERE update_id=?', updateId).first();
   if (receipt) return reply(receipt.reply);
   const doc = msg.document ?? msg.reply_to_message?.document;
@@ -22,9 +22,10 @@ export async function importBackup(msg, store, tg, reply, budget, updateId) {
   const file = await tg.call('getFile', {file_id: doc.file_id});
   const response = await tg.net(`https://api.telegram.org/file/bot${tg.token}/${file.file_path}`, {signal: AbortSignal.timeout(5000)});
   if (!response.ok) return reply('Telegram could not download the backup. Try again shortly.');
-  let data;
+  let data, bytes;
   try {
-    data = JSON.parse(new TextDecoder().decode(await readBounded(response.body, BACKUP_LIMIT)));
+    bytes = await readBounded(response.body, BACKUP_LIMIT);
+    data = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return reply('Use a valid JSON backup up to 64 KiB.');
   }
@@ -113,7 +114,12 @@ export async function importBackup(msg, store, tg, reply, budget, updateId) {
   }
   const confirmation = '✅ Settings restored.' + (complete ? '' : ' Partial backup merged with existing settings.') +
     (migrated ? ' Retired providers were replaced with current defaults; removed platforms were skipped.' : '');
-  statements.unshift(store.stmt('INSERT INTO backup_restore_receipts VALUES(?,?,?)', updateId, confirmation, Math.floor(Date.now()/1000)));
+  const stamp = Math.floor(Date.now()/1000);
+  statements.unshift(store.stmt('INSERT INTO backup_restore_receipts VALUES(?,?,?)', updateId, confirmation, stamp));
+  if (releaseDrill && complete && bytes.length >= BACKUP_LIMIT / 2) {
+    statements.push(store.stmt('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)',
+      'restore:'+releaseDrill.id, releaseDrill.build, stamp));
+  }
   await store.db.batch(statements);
   return reply(confirmation);
 }

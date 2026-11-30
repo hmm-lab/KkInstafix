@@ -15,6 +15,7 @@ MIGRATIONS = sorted((CLOUDFLARE / 'migrations').glob('*.sql'))
 BUILD = 'a' * 40
 OLD = {'id': 'old-deployment', 'versions': release.deployment_versions('old-version')}
 NEW = {'id': 'new-deployment', 'versions': release.deployment_versions('new-version')}
+RESTORED = {'id': 'rollback', 'versions': OLD['versions']}
 COMPETING = {'id': 'competing-deployment', 'versions': release.deployment_versions('competing-version')}
 
 
@@ -46,6 +47,7 @@ class FakeClient:
         self.calls = []
         self.competing = False
         self.unknown = False
+        self.upload_fails = False
         self.receipt = {'confirmed': True, 'build': BUILD}
         self.build = BUILD
 
@@ -55,23 +57,29 @@ class FakeClient:
     def check_settings(self):
         self.calls.append(('CHECK', 'settings', None))
 
+    def check_inherited_bindings(self):
+        return True
+
     def request(self, method, path, body=None, content_type=None, public=False, legacy=False):
         self.calls.append((method, path, body))
         if path == '/health':
             return {'version': '2.4.1', **({'build': self.build} if self.active == NEW else {})}
         if path == '/admin/status':
-            assert legacy == (self.active == OLD)
+            assert legacy == (self.active['versions'] == OLD['versions'])
             return {'active': True, 'bindings_ready': True,
                     'build': self.build if self.active == NEW else None,
                     'webhook': {'url': CONFIG['url'] + '/webhook', 'pending_update_count': 0}}
         if path.startswith('/admin/status?release_check='):
             return self.receipt
         if method == 'POST' and path.endswith('/versions?bindings_inherit=strict'):
+            assert not any('CREATE ' in sql or 'INSERT ' in sql for sql in self.db.calls)
+            if self.upload_fails:
+                raise release.ReleaseError('Upload failed')
             return {'id': 'new-version'}
         if method == 'POST' and path.endswith('/deployments'):
             assert body['strategy'] == 'percentage'
             if body['versions'] == OLD['versions']:
-                self.active = OLD
+                self.active = RESTORED
                 return {'id': 'rollback'}
             assert body['versions'] == NEW['versions']
             self.active = COMPETING if self.competing else NEW
@@ -134,7 +142,7 @@ def test_matching_semver_with_wrong_build_rolls_back_the_owned_candidate(tmp_pat
     client.build = 'b' * 40
     with pytest.raises(release.ReleaseError, match='build/bindings'):
         deploy(client, tmp_path)
-    assert client.active == OLD
+    assert client.active == RESTORED
 
 
 def test_missing_telegram_receipt_rolls_back_the_owned_candidate(tmp_path):
@@ -142,7 +150,40 @@ def test_missing_telegram_receipt_rolls_back_the_owned_candidate(tmp_path):
     client.receipt = {}
     with pytest.raises(release.ReleaseError, match='Telegram webhook update'):
         deploy(client, tmp_path, timeout=0)
+    assert client.active == RESTORED
+
+
+def test_failed_version_upload_leaves_d1_untouched(tmp_path):
+    client = FakeClient()
+    client.upload_fails = True
+    with pytest.raises(release.ReleaseError, match='Upload failed'):
+        deploy(client, tmp_path)
     assert client.active == OLD
+    assert not any('CREATE ' in sql or 'INSERT ' in sql for sql in client.db.calls)
+
+
+def test_staging_artifact_records_checks_digest_and_verified_rollback(tmp_path, monkeypatch):
+    client = FakeClient()
+    evidence = {'restore': 123, 'cron': 124}
+    monkeypatch.setattr(release, 'staging_drill', lambda *args: evidence)
+    path = tmp_path / 'staging.json'
+    result = release.deploy(client, 'bundle', '2.4.1', BUILD, SCHEMA, MIGRATIONS, path, 5, drill_timeout=1)
+    assert result['staging_checks'] == evidence
+    assert result['staging_rollback'] == client.active == RESTORED
+    assert result['bundle_sha256'] == release.sha256(b'bundle').hexdigest()
+    assert json.loads(path.read_text())['verification'] == result
+
+
+def test_inherited_bindings_checked_against_latest_upload(monkeypatch):
+    client = release.Client('api-key', 'admin-key', CONFIG)
+    bindings = [{'name': name, 'type': 'secret_text'} for name in release.REQUIRED_SECRETS | {'SETUP_HASH'}]
+    responses = {'versions?per_page=1': {'items': [{'id': 'latest'}]},
+                 'latest': {'resources': {'bindings': bindings}}}
+    monkeypatch.setattr(client, 'request', lambda method, path: responses[path.rsplit('/', 1)[-1]])
+    assert client.check_inherited_bindings()
+    bindings[:] = [binding for binding in bindings if binding['name'] != 'ADMIN_HASH']
+    with pytest.raises(release.ReleaseError, match='Missing secret bindings.*ADMIN_HASH'):
+        client.check_inherited_bindings()
 
 
 def test_release_rejects_a_split_traffic_baseline(tmp_path):

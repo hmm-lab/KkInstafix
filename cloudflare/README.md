@@ -274,12 +274,15 @@ CI checks documentation and provider audit changes against the PR base or
 previous push commit. It verifies generated configuration, rehearses the
 migration contract locally, and runs the Worker and Python suites.
 
-The manual **Release Cloudflare Worker** workflow takes a comparison base SHA.
-It builds once and deploys that artifact to the `staging` environment. Select
-**promote** on `main` to deploy the same artifact to `production` after staging
-passes. In GitHub's production environment settings, restrict deployment
-branches to `main` and protect that branch with required checks. Keep production
-credentials exclusively in the production environment.
+The manual **Release Cloudflare Worker** workflow must be present on the
+default branch before GitHub accepts a dispatch. Pass the full SHA of the
+previous reviewed release base. The workflow builds once and checks the bundle
+digest after each download. Run with **promote** off for a staging rehearsal.
+Running with **promote** on `main` repeats the staging checks in that run and
+requires reviewer approval before production. Configure the production
+environment to allow only the selected branch `main` and add required
+reviewers. Require the `cloudflare`, `pytest (3.11)`, and `pytest (3.12)` status
+checks on `main`. Keep production credentials in the production environment.
 
 Before the first release, provision and activate an independent staging Worker,
 D1 database and Telegram bot. Set the staging environment variable
@@ -290,18 +293,53 @@ environment's `CLOUDFLARE_API_TOKEN` with scoped Worker and D1 permissions, and 
 `ADMIN_HASH`. For a baseline Worker that still authenticates with the setup key,
 temporarily add `KKINSTAFIX_LEGACY_ADMIN_KEY` for preflight and rollback.
 Provision the `RELEASE_CHAT_ID` secret with a chat the corresponding bot can
-read and reply to. Keep sampled Worker traces disabled.
+read and reply to. Use a disposable, admin-controlled Telegram group for the
+staging release chat. Confirm that `ADMIN_HASH`, `CONFIG_KEY`,
+`RELEASE_CHAT_ID`, and `WEBHOOK_SECRET` exist as secret bindings on the most
+recently uploaded version in each environment. Keep sampled Worker traces
+disabled. Use the release workflow as the sole deployment writer while a release
+or rollback runs, including for secret changes in the Cloudflare dashboard.
 
-The script checks cron, indexes and table shape before deploying. It records
-migration names and checksums in D1. Migration
+The script checks the cron, inherited bindings, schema and migration plan
+before uploading. It uploads an inactive version with strict binding
+inheritance before making schema changes. It records migration names and
+checksums in D1. Migration
 `0006-restore-and-release-safety.sql` adds the chat index and two receipt tables,
 with no data backfill. Upload and activation use distinct Cloudflare API calls.
-When each workflow job prints a one-time `/releasecheck` command, send it as a
-human user from that target's configured Telegram chat. The job waits for the
-expected build to deliver a reply, then confirms a receipt through admin status.
-If verification fails, rollback requires both the recorded deployment and
-version IDs to match the active deployment. Additive D1 migrations remain
-applied. Rollback artifacts retain deployment metadata for seven days.
+When each deployment job prints a one-time `/releasecheck` command, send it as
+a human user from that target's configured Telegram chat. Check the bot reply
+for the nonce and build. The job verifies its receipt through admin status.
+
+For staging, prepare synthetic settings in the disposable chat before starting
+the workflow. For example, run this against the **staging D1 database** in the
+Cloudflare dashboard, substituting that chat's numeric ID for `-123456789`.
+
+```sql
+WITH RECURSIVE ids(id) AS (
+  VALUES(8000000000)
+  UNION ALL SELECT id + 1 FROM ids WHERE id < 8000000499
+)
+INSERT OR REPLACE INTO user_settings (user_id, chat_id, key, value)
+SELECT id, -123456789, 'sender_mode', 'first_name' FROM ids;
+```
+
+After the staging Telegram check, run `/export` as an admin and verify that
+the file is between 32 and 64 KiB. Change one setting in the disposable chat,
+reply to the exported file with `/import`, and compare the following export
+with the original, including the changed setting and synthetic rows. Record
+the comparison for the production reviewer. The Worker writes a staging
+receipt atomically with the complete restore. It writes a separate receipt
+after a scheduled invocation finishes cleanup and records a provider probe.
+The workflow waits up to 75 minutes for these receipts for the same staging
+deployment. CI also checks that low available write allowance leaves settings
+intact and that replay after a delivery failure preserves later edits.
+
+Staging rolls back to the previous version and verifies the returned rollback
+deployment ID and version before publishing its evidence. A failed candidate
+verification attempts rollback only while its deployment and version IDs
+still match Cloudflare's active deployment. An interrupted job may require a
+manual rollback. Additive D1 migrations remain applied. Rollback and staging
+evidence artifacts are retained for seven days.
 
 For a local dry run with no network requests:
 
@@ -310,10 +348,19 @@ npm run build --prefix cloudflare
 python tools/release_cloudflare.py --dry-run
 ```
 
-For a verified manual restore using a downloaded release artifact and the same
-environment credentials:
+To check a live target's bindings, deployment, and migration plan without
+deploying or migrating, use that environment's credentials.
 
 ```bash
+python tools/release_cloudflare.py --target staging --preflight
+python tools/release_cloudflare.py --target production --preflight
+```
+
+For manual code rollback, use the downloaded artifact and the matching target's
+credentials.
+
+```bash
+python tools/release_cloudflare.py --target staging --rollback staging-rollback.json
 python tools/release_cloudflare.py --rollback release-rollback.json
 ```
 

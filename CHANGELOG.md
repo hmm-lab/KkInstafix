@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Use Embeds.now as the default Instagram preview. Switch `vx` to its working mirror, retire the Eeinstagram and InstaFix Revived preview options, and recognise the old domains on pasted links.
 - Skip Instagram provider error cards during `/repair` and scheduled checks even when the provider returns HTTP 200.
 
+### Fixed
+
+- Check Cloudflare bindings and the D1 migration plan before uploading. Apply migrations only after the strict upload succeeds.
+- Gate production on GitHub branch and environment protections and evidence that the exact tested bundle passed Telegram, backup, cron and rollback checks on staging.
+
 ### Documentation
 
 - Backfilled the Cloudflare release history from 2.0.0 through 2.0.11.

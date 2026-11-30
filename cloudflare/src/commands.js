@@ -152,7 +152,7 @@ export async function command(msg,store,tg,state,ctx={}) {
     if (!response.ok) throw new Error('Export delivery failed');
     return;
   }
-  if (name==='import') return importBackup(msg,store,tg,reply,ctx.budget,ctx.updateId);
+  if (name==='import') return importBackup(msg,store,tg,reply,ctx);
   return reply('Unknown command. Use /help.');
 }
 export async function callback(query,store,tg,ctx={}) {

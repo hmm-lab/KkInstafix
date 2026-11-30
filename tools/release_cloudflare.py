@@ -19,6 +19,7 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOUDFLARE = ROOT / 'cloudflare'
+REQUIRED_SECRETS = {'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
 
 
 class ReleaseError(Exception):
@@ -82,6 +83,19 @@ class Client:
         if observability.get('enabled') and traces.get('enabled') and traces.get('head_sampling_rate', 1) != 0:
             raise ReleaseError('Disable sampled Worker traces before releasing to protect Telegram token URLs')
 
+    def check_inherited_bindings(self):
+        # Strict inheritance resolves against the latest upload, even if it serves no traffic.
+        versions = self.request('GET', self.script + '/versions?per_page=1')['items']
+        if not versions:
+            raise ReleaseError('No uploaded Worker version to inherit bindings from')
+        version = self.request('GET', self.script + '/versions/' + versions[0]['id'])
+        secret_names = {binding['name'] for binding in version['resources']['bindings']
+                        if binding['type'] == 'secret_text'}
+        missing = REQUIRED_SECRETS - secret_names
+        if missing:
+            raise ReleaseError('Missing secret bindings on the latest upload: ' + ', '.join(sorted(missing)))
+        return 'SETUP_HASH' in secret_names
+
 
 def validate_config(config):
     url = urlsplit(config['url'])
@@ -96,21 +110,24 @@ def validate_config(config):
         raise ReleaseError('Invalid D1 database ID or cron schedule')
 
 
-def metadata(config, build):
+def metadata(config, build, *, keep_setup=False, drill=None):
     validate_config(config)
+    inherited = sorted(REQUIRED_SECRETS | ({'SETUP_HASH'} if keep_setup else set()))
+    bindings = [{'type': 'inherit', 'name': name} for name in inherited]
+    if drill:
+        bindings.append({'type': 'plain_text', 'name': 'RELEASE_DRILL', 'text': drill})
     return {'main_module': 'worker.js', 'compatibility_date': config['compatibility_date'],
             'usage_model': config['usage_model'],
             'bindings': [{'type': 'd1', 'name': 'DB', 'database_id': config['database_id']},
-                         *[{'type': 'inherit', 'name': name} for name in
-                           ['ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET']],
+                         *bindings,
                          {'type': 'plain_text', 'name': 'WEBHOOK_URL', 'text': config['url'] + '/webhook'},
                          {'type': 'plain_text', 'name': 'RELEASE_BUILD', 'text': build}]}
 
 
-def upload_body(config, bundle, build):
+def upload_body(config, bundle, build, *, keep_setup=False, drill=None):
     boundary = 'kkinstafix-release-' + secrets.token_hex(16)
     parts = []
-    for name, content, kind, filename in [('metadata', json.dumps(metadata(config, build)), 'application/json', ''),
+    for name, content, kind, filename in [('metadata', json.dumps(metadata(config, build, keep_setup=keep_setup, drill=drill)), 'application/json', ''),
                                            ('worker.js', bundle, 'application/javascript+module', '; filename="worker.js"')]:
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"{filename}\r\nContent-Type: {kind}\r\n\r\n{content}\r\n')
     return (''.join(parts) + f'--{boundary}--\r\n').encode(), 'multipart/form-data; boundary=' + boundary
@@ -141,9 +158,26 @@ def check_ownership(client, expected):
 
 def rollback(client, state):
     check_ownership(client, state['candidate'])
-    client.request('POST', client.script + '/deployments',
-                   {'strategy': 'percentage', 'versions': state['previous']['versions']})
-    verify(client, state['previous_version'], state.get('previous_build'))
+    versions = state['previous']['versions']
+    deployment = client.request('POST', client.script + '/deployments',
+                                {'strategy': 'percentage', 'versions': versions})
+    restored = {'id': deployment['id'], 'versions': versions}
+    verify_deployment(client, restored, state['previous_version'], state.get('previous_build'))
+    return restored
+
+
+def verify_deployment(client, deployment, version, build):
+    for attempt in range(3):
+        check_ownership(client, deployment)
+        try:
+            result = verify(client, version, build)
+        except ReleaseError:
+            if attempt == 2:
+                raise
+            time.sleep(2)
+        else:
+            check_ownership(client, deployment)
+            return result
 
 
 def telegram_check(client, candidate, build, timeout):
@@ -162,19 +196,44 @@ def telegram_check(client, candidate, build, timeout):
     raise ReleaseError('The expected build did not confirm a Telegram webhook update')
 
 
-def deploy(client, bundle, version, build, schema, migrations, artifact, canary_timeout):
+def staging_drill(client, candidate, build, drill, timeout):
+    print('In the staging release chat, export and re-import a full backup of at least 32 KiB. '
+          'The release will also wait for scheduled cleanup and a provider probe.', flush=True)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        check_ownership(client, candidate)
+        [rows] = client.query(
+            f"SELECT nonce, ts FROM release_checks WHERE build='{build}' "
+            f"AND nonce IN ('restore:{drill}', 'cron:{drill}')"
+        )
+        if len(rows) == 2:
+            return {row['nonce'].split(':')[0]: row['ts'] for row in rows}
+        time.sleep(15)
+    raise ReleaseError('Staging did not confirm the backup restore and scheduled work')
+
+
+def preflight(client, schema, migrations):
     before = client.current()
     if len(before.get('versions', [])) != 1 or before['versions'][0].get('percentage') != 100:
         raise ReleaseError('A single 100% current deployment is required for safe rollback')
+    client.check_settings()
+    keep_setup = client.check_inherited_bindings()
     old_health = client.request('GET', '/health', public=True)
     verify(client, old_health['version'], old_health.get('build'))
-    client.check_settings()
+    plan = migrate(client.query, schema, migrations, plan_only=True)
+    check_ownership(client, before)
+    return before, old_health, keep_setup, plan
+
+
+def deploy(client, bundle, version, build, schema, migrations, artifact, canary_timeout, *, drill_timeout=None):
+    before, old_health, keep_setup, _ = preflight(client, schema, migrations)
+    drill = secrets.token_hex(16) if drill_timeout is not None else None
     state = {'previous': before, 'previous_version': old_health['version'], 'previous_build': old_health.get('build')}
     artifact.write_text(json.dumps(state, indent=2))
-    migrate(client.query, schema, migrations)
-    check_ownership(client, before)
-    body, content_type = upload_body(client.config, bundle, build)
+    body, content_type = upload_body(client.config, bundle, build, keep_setup=keep_setup, drill=drill)
     version_id = client.request('POST', client.script + '/versions?bindings_inherit=strict', body, content_type)['id']
+    check_ownership(client, before)
+    migrate(client.query, schema, migrations)
     check_ownership(client, before)
     versions = deployment_versions(version_id)
     try:
@@ -185,22 +244,22 @@ def deploy(client, bundle, version, build, schema, migrations, artifact, canary_
     candidate = {'id': deployment['id'], 'versions': versions}
     state['candidate'] = candidate
     artifact.write_text(json.dumps(state, indent=2))
-    check_ownership(client, candidate)
     try:
-        for attempt in range(3):
-            try:
-                result = verify(client, version, build)
-                break
-            except ReleaseError:
-                if attempt == 2:
-                    raise
-                time.sleep(2)
+        result = verify_deployment(client, candidate, version, build)
         client.check_settings()
         telegram_check(client, candidate, build, canary_timeout)
+        if drill:
+            result['staging_checks'] = staging_drill(client, candidate, build, drill, drill_timeout)
         check_ownership(client, candidate)
     except ReleaseError:
+        # Ownership is rechecked by rollback before it sends any write.
         rollback(client, state)
         raise
+    if drill:
+        result['staging_rollback'] = rollback(client, state)
+    result['bundle_sha256'] = sha256(bundle.encode()).hexdigest()
+    state['verification'] = result
+    artifact.write_text(json.dumps(state, indent=2))
     print(json.dumps({'deployment': candidate['id'], **result}), flush=True)
     return result
 
@@ -208,12 +267,18 @@ def deploy(client, bundle, version, build, schema, migrations, artifact, canary_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--preflight', action='store_true', help='Check the live target without deploying or migrating')
     parser.add_argument('--rollback', type=Path, help='Restore the previous version from a rollback artifact')
     parser.add_argument('--artifact', type=Path, default=Path('release-rollback.json'))
     parser.add_argument('--target', choices=('production', 'staging'), default='production')
     parser.add_argument('--build', default=os.environ.get('GITHUB_SHA'))
     parser.add_argument('--canary-timeout', type=int, default=360)
+    parser.add_argument('--staging-drill-timeout', type=int, help='Require live restore, cron and rollback on staging')
     args = parser.parse_args()
+    if args.staging_drill_timeout is not None and (args.target != 'staging' or args.staging_drill_timeout < 1):
+        parser.error('--staging-drill-timeout requires staging and a positive duration')
+    if sum(map(bool, [args.dry_run, args.preflight, args.rollback])) > 1:
+        parser.error('Choose only one of --dry-run, --preflight or --rollback')
     production = json.loads((CLOUDFLARE / 'deployment.json').read_text())
     config = production
     if args.target == 'staging':
@@ -230,8 +295,8 @@ def main():
     version = re.search(r"VERSION='([^']+)'", (CLOUDFLARE / 'src/version.js').read_text())[1]
     migrations = sorted((CLOUDFLARE / 'migrations').glob('*.sql'))
     schema = (CLOUDFLARE / 'schema.sql').read_text()
-    bundle = '' if args.rollback else (CLOUDFLARE / 'dist/worker.js').read_text()
-    if not args.rollback and version not in bundle:
+    bundle = '' if args.rollback or args.preflight else (CLOUDFLARE / 'dist/worker.js').read_bytes().decode()
+    if not args.rollback and not args.preflight and version not in bundle:
         raise ReleaseError('Build the current Worker before releasing')
     build = args.build or sha256(bundle.encode()).hexdigest()
     if not re.fullmatch(r'[a-f0-9]{40,64}', build):
@@ -251,9 +316,12 @@ def main():
         if 'candidate' not in state:
             raise ReleaseError('The artifact does not identify an owned deployment')
         rollback(client, state)
+    elif args.preflight:
+        deployment, _, _, plan = preflight(client, schema, migrations)
+        print(json.dumps({'deployment': deployment, 'migration_plan': plan}), flush=True)
     else:
         deploy(client, bundle, version, build, schema, migrations,
-               args.artifact, args.canary_timeout)
+               args.artifact, args.canary_timeout, drill_timeout=args.staging_drill_timeout)
 
 
 if __name__ == '__main__':

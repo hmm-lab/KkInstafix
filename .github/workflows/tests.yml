@@ -55,6 +55,13 @@ jobs:
           if [[ -z "$REVIEW_BASE" || "$REVIEW_BASE" =~ ^0+$ ]]; then
             REVIEW_BASE=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
           fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ ! "$REVIEW_BASE" =~ ^[a-f0-9]{40}$ || "$REVIEW_BASE" == "$GITHUB_SHA" ]] ||
+               ! git merge-base --is-ancestor "$REVIEW_BASE" "$GITHUB_SHA"; then
+              echo "::error::Release base must be a full SHA for an earlier ancestor of the candidate."
+              exit 1
+            fi
+          fi
           python tools/check_release.py --base "$REVIEW_BASE"
       - uses: actions/setup-node@v4
         with:
@@ -65,10 +72,16 @@ jobs:
       - run: npm run build --prefix cloudflare
       - run: npm test --prefix cloudflare
       - run: python tools/release_cloudflare.py --dry-run
+      - name: Record the tested bundle digest
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: cloudflare/dist
+        run: sha256sum worker.js > worker.sha256
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: worker-${{ github.sha }}
-          path: cloudflare/dist/worker.js
+          path: |
+            cloudflare/dist/worker.js
+            cloudflare/dist/worker.sha256
           if-no-files-found: error
           retention-days: 7
