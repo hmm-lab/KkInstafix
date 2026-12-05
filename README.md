@@ -22,10 +22,11 @@ Cloudflare 2.4.1 improves link detection, safe backup restores, and duplicate ha
 - Multi-link support: messages with more than one link get all links fixed.
 - Supports captioned media posts with links.
 - Short-link expansion: `vm.tiktok.com`, `redd.it`, `b23.tv`, etc. are followed to the real URL first (`youtu.be` and YouTube Shorts/Live are rewritten by path, no network).
+- TikTok reposts and inline shares open in TikTokEZ for viewers whose networks block TikTok. Preview choices control the card displayed in Telegram.
 - Strips tracking parameters even from links it doesn't rewrite (e.g. YouTube `?si=`, `utm_*`, `fbclid`), using a conservative list that leaves ambiguous keys like `s`/`ref` alone. Platform-specific tracking is also stripped for Amazon, eBay, AliExpress, LinkedIn, Pinterest, Apple Music, Vimeo, and SoundCloud.
 - Strips platform-specific share tokens when rewriting (Twitter/X `?t=`, TikTok session/referrer params) so reposted links carry no tracking.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
-- The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. `/refresh` requests a fresh preview from the same provider. Multi-link posts let the original sender or a chat admin select the preview.
+- The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.
 - Deduplicates repeated links, stickers and GIFs. Plain-text spam deletion is opt-in for new chats; existing saved settings are preserved.
 - Per-user rate limiting.
 - Inline mode retains surrounding text and multiple links, with a result for each preview choice.
@@ -80,10 +81,10 @@ The shared catalogue and current evidence are documented in [the provider review
 - `/status` or `/config` — show current chat settings (human-readable).
 - `/stats` — show per-chat rewrite counts and top senders.
 - `/undo` — Cloudflare restores the original text and formatting, or a supported single attachment with its caption, for new rewrites (7-day retention). Older records and the legacy Python bot provide the original URL.
-- `/repair` — Cloudflare: reply to a fixed post to check up to three alternative providers and edit it when metadata is verified (30-second per-user/chat cooldown).
+- `/repair` — Cloudflare: reply to a fixed post to check up to three alternative providers. Instagram reels and TikTok video links require video metadata or a direct video response. The cooldown is 30 seconds per user in each chat.
 - `/music <url>` — Cloudflare: share a track or album through Songlink/Albumlink, also available as an inline choice; no music API calls.
 - `/appearance` — Cloudflare: `/appearance attribution off|on`, `/appearance preview compact|large`, or `/appearance reset`. Private chat sets your defaults; group commands override only your posts there.
-- `/refresh` — Cloudflare: reply to a fixed post to request a same-provider preview refresh without changing its clean destination.
+- `/refresh` — Cloudflare: reply to a fixed post to request another preview from its provider. A retired provider switches to the current default.
 - `/diagnose` — Cloudflare: inspect a link or replied-to message, showing cleanup, preview provider, skip reasons and cached health without consuming posting quotas. Query values are hidden.
 - `/clean` — reply to a message (or pass a URL) to strip tracking from its links without rewriting them (host-aware: removes platform share tokens like Twitter `?t=` too).
 - `/preview` — reply to a message (or pass a URL) to see what the link would become (rewritten link, platform/provider, and cleaned version) without reposting it publicly.
@@ -212,7 +213,7 @@ YouTube `youtu.be/<id>`, `/shorts/<id>` and `/live/<id>` URLs (the latter two on
 - `requirements-dev.txt` — dev dependencies (pytest).
 - `test_bot.py` — pure-function tests (133 tests). Run with `pytest test_bot.py`.
 - `test_handlers.py` — async handler tests with lightweight fakes (36 tests covering every update handler). Run the whole suite with `pytest`.
-- `tools/check_providers.py` — provider health checker (run from a host with open network).
+- `tools/check_providers.py` — provider health checker. Use `--platform instagram --url https://instagram.com/reel/DgKDChjK7IP/` to check a specific public reel across providers.
 - `bot_data.sqlite3` — auto-created SQLite database.
 
 ## Pre-commit hooks

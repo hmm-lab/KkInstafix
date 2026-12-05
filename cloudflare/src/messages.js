@@ -41,7 +41,8 @@ export function providerMatches(raw,config) {
   try {
     const u=new URL(raw),host=u.hostname.toLowerCase().replace(/^www\./,'');
     return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password&&
-      (Object.values(config.options).includes(host)||config.domains.some(d=>host===d||host.endsWith('.'+d)));
+      (Object.values(config.options).includes(host)||Object.values(config.retired_options??{}).includes(host)||
+        config.domains.some(d=>host===d||host.endsWith('.'+d)));
   } catch {return false;}
 }
 export function linkIdentity(raw,platform,clean=true) {

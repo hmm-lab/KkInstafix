@@ -46,12 +46,22 @@ return an explicit error when paused by the D1 allowance.
 ## Instagram provider refresh
 
 Embeds.now is the default. Retry cycles through Embeds.now, Uuinstagram,
-Toinstagram, Zzinstagram, the VX mirror at `fxig.seria.moe`, and Ins.so.
-Saved Eeinstagram and InstaFix Revived settings fall back to the new default.
+Toinstagram, Zzinstagram, FxInstagram (`fx`), and Ins.so.
+Saved VX, Eeinstagram and InstaFix Revived settings fall back to Embeds.now.
 Pasting an old provider link produces a cleaned official Instagram destination.
-Use Retry or `/repair` on an existing preview to switch providers.
-`/repair` skips known error cards, including HTTP 200 responses with
-“Post not found” metadata. See the [provider checks](PROVIDER_REVIEW.md#instagram-provider-refresh--26-november-2026).
+Use Retry or `/repair` on an existing preview to switch providers. `/refresh`
+switches stored posts with the retired VX provider to the current default.
+See the [December provider checks](PROVIDER_REVIEW.md#provider-refresh--5-december-2026).
+
+## TikTok click-through links
+
+TikTok links in reposts and inline shares open on `tiktokez.com`, which serves
+public posts through EmbedEZ. Changing the Telegram preview provider keeps
+the same clickable link. The bot tries to expand short links first. If
+expansion fails it uses the equivalent TikTokEZ share route. Retry or `/refresh`
+also updates the clickable link on an older repost when it edits that message.
+`/clean` follows its tracking-only policy. See the
+[browser checks](PROVIDER_REVIEW.md#tiktok-browser-click-through).
 
 ## Fixes in 2.4.1
 
@@ -67,7 +77,7 @@ providers.
 
 ## Features in 2.4.0
 
-- Reply to a recent fixed post with `/repair` to try up to three configured preview backends. Each check reads at most 8 KiB of metadata and follows at most one same-host HTTPS redirect (at most six fetches total). A success edits the existing post using the durable operation journal. The current backend is excluded from alternative checks; sole-provider posts explain how to use `/refresh` instead. Inconclusive checks keep the current post; a blocked response is not a global provider failure. Checks run only on request, with a 30-second cooldown per user/chat. No media is downloaded. Metadata does not guarantee Telegram playback.
+- Reply to a recent fixed post with `/repair` to try up to three configured preview backends. Each check reads at most 8 KiB of metadata and follows at most one HTTPS redirect, limited to its own host or a verified provider destination. A success edits the existing post using the durable operation journal. Instagram reels and TikTok video links need video metadata or a direct video response. Known error cards count as failed checks. Inconclusive checks keep the current post. Checks run only on request, with a 30-second cooldown per user/chat and a maximum of six fetches per attempt. Direct media responses are checked from their headers and the body is cancelled. Telegram playback remains client-dependent.
 - Inline mode offers the default preview for each link first, then alternative providers, up to 24 choices. Each selection retains the full message and all cleaned destinations. It does not probe providers while typing. Browser-only aliases are not duplicated as preview choices.
 - `/music <track or album URL>` (or reply to one) builds a Songlink/Albumlink redirect. An extra universal music result is available inline; ordinary Spotify rewriting is unchanged. Supported input services: Spotify (including its share hosts), Apple Music, YouTube Music, Tidal, Deezer, SoundCloud, Pandora and Amazon Music. Artist pages and Spotify playlists are excluded. There is no Worker API lookup, API key, subscription or music download. Resolution and service availability depend on Songlink; not every catalogue item is supported.
 - `/appearance attribution off|on` and `/appearance preview compact|large` affect only the sender’s future posts. `/appearance reset` removes their overrides. Set defaults in a private chat; group settings override those defaults in that group. Inline mode uses private defaults. Layout is stored with each post, so someone else’s retry preserves it. Telegram may ignore media-size hints for some content. No redundant Instagram button is added.
@@ -160,7 +170,8 @@ users cannot use retry, selection, test or menu callbacks. Notifications report
 success only after Telegram and the state commit succeed, and rejected edits
 receive a failure explanation. Historical retries also confirm edits first.
 
-Reply to a fixed post with `/refresh` to request the same provider again. A stable
+Reply to a fixed post with `/refresh` to request the same provider again, or the
+current default if that provider has been retired. A stable
 per-operation `_kk_refresh` value is added only to the fetched preview URL, never
 to the clean clickable destination or undo data. This attempts another crawl;
 Telegram or a provider may still reuse its own cache. Spoiler links cannot be

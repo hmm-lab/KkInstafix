@@ -464,6 +464,9 @@ def get_platform(netloc: str, path: str) -> Optional[str]:
             continue
         if plat == "furtrack" and not re.fullmatch(r"/p/\d+/?", path):
             continue
+        if (host in cfg.get("retired_options", {}).values()
+                or host in cfg.get("browser_short_hosts", {}).values()):
+            return plat
         for dom in cfg["domains"]:
             if host == dom or host.endswith("." + dom):
                 return plat
@@ -484,6 +487,18 @@ def apply_provider(url: str, platform: str, provider_key: str) -> str:
     host = PROVIDERS[platform]["options"][provider_key]
     fixed = urlunparse((parsed.scheme, host, parsed.path, parsed.params, parsed.query, parsed.fragment))
     return strip_tracking(fixed, extra=PLATFORM_TRACKING.get(platform))
+
+
+def browser_destination(url: str, platform: str) -> str:
+    config = PROVIDERS[platform]
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    short_hosts = config.get("browser_short_hosts", {})
+    destination = host if host in short_hosts.values() else short_hosts.get(
+        host, config["options"][config["browser_provider"]]
+    )
+    target = parsed._replace(scheme="https", netloc=destination).geturl()
+    return strip_tracking(target, extra=PLATFORM_TRACKING.get(platform))
 
 
 def clean_url(url: str) -> str:
@@ -829,7 +844,15 @@ async def fix_url(raw: str, chat_id: int, chat_settings: Dict[str, Any]) -> Tupl
         return raw, None, None, None
     preferred = get_choice(chat_id, platform)
     allow_fallback = bool(chat_settings.get("provider_fallback", 1))
-    noauth_embed = PROVIDERS[platform].get("noauth_embed", {})
+    config = PROVIDERS[platform]
+    if config.get("browser_provider"):
+        destination = browser_destination(url, platform)
+        short_hosts = config.get("browser_short_hosts", {})
+        if host in short_hosts or host in short_hosts.values() or parsed.path.lower().startswith("/t/"):
+            return destination + tail, None, url, destination
+        preview, _ = await choose_provider_url(url, platform, preferred, allow_fallback)
+        return destination + tail, platform, url, preview
+    noauth_embed = config.get("noauth_embed", {})
     # If a no-account frontend is chosen, skip health-checking the frontend
     # itself (it's just a browser link) and only health-check the embed provider
     # used for Telegram's preview.
@@ -867,6 +890,8 @@ def build_fixed_for_key(original_url: str, platform: str, key: str) -> Tuple[str
 
     url, _tail = trim(original_url)
     link = apply_provider(url, platform, key)
+    if PROVIDERS[platform].get("browser_provider"):
+        return browser_destination(url, platform), link
     noauth_embed = PROVIDERS[platform].get("noauth_embed", {})
     if key in noauth_embed:
         preview = apply_provider(url, platform, noauth_embed[key])
@@ -1580,7 +1605,7 @@ async def _cmd_setprovider(msg, parts, context, chat_id):
     if len(parts) != 3:
         await msg.reply_text(
             "Usage: <code>/setprovider &lt;platform&gt; &lt;key&gt;</code>\n"
-            "Example: <code>/setprovider instagram vx</code>\n\n"
+            "Example: <code>/setprovider instagram fx</code>\n\n"
             "Use /providers to see all platforms and available keys.",
             parse_mode="HTML",
         )

@@ -52,7 +52,7 @@ export async function importBackup(msg, store, tg, reply, {budget, updateId, rel
     const config = PROVIDERS[platform];
     if (typeof key === 'string' && Object.hasOwn(config.options, key)) {
       rows.providers.push([platform, key]);
-    } else if (Object.hasOwn(retired, platform) && retired[platform].includes(key)) {
+    } else if (Object.hasOwn(config.retired_options ?? {}, key) || retired[platform]?.includes(key)) {
       rows.providers.push([platform, config.default]);
       migrated = true;
     } else {

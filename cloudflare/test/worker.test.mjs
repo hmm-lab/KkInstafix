@@ -91,7 +91,28 @@ test('YouTube timestamps and functional generic parameters survive cleaning',()=
 test('provider matching refuses lookalike domains',()=>assert.equal(platformFor(new URL('https://twitter.com.evil.example/u')),null));
 test('share links expand under bounded redirects',async()=>{
   const calls=[];const r=await fixLink('https://vm.tiktok.com/abc',{}, {}, {},async url=>{calls.push(url);return new Response(null,{status:302,headers:{location:'https://www.tiktok.com/@u/video/1'}});});
-  assert.equal(r.url,'https://www.tiktok.com/@u/video/1');assert.equal(r.preview,'https://tnktok.com/@u/video/1');assert.equal(calls.length,1);
+  assert.equal(r.url,'https://tiktokez.com/@u/video/1');assert.equal(r.preview,'https://tnktok.com/@u/video/1');assert.equal(calls.length,1);
+});
+test('TikTok short links get an equivalent proxy when expansion fails',async()=>{
+  const blocked=async()=>new Response(null,{status:403});
+  for(const [input,target] of [
+    ['https://vm.tiktok.com/abc/?_t=secret','https://vm.tiktokez.com/abc/'],
+    ['https://vt.tiktok.com/abc/','https://vt.tiktokez.com/abc/'],
+    ['https://www.tiktok.com/t/abc/','https://tiktokez.com/t/abc/'],
+    ['https://vm.tiktokez.com/abc/?_t=secret','https://vm.tiktokez.com/abc/'],
+  ]) {
+    const result=await fixLink(input,{},{},{},blocked);
+    assert.equal(result.url,target);
+    assert.equal(result.preview,target);
+  }
+});
+test('TikTok click-through is independent of preview health, while /clean keeps the input host',async()=>{
+  const input='https://www.tiktok.com/@u/video/123?_t=secret';
+  const stamp=Math.floor(Date.now()/1000);
+  const health={tiktok:Object.fromEntries(Object.keys(PROVIDERS.tiktok.options).map(key=>[key,{checked_at:stamp,cooldown_until:stamp+600}]))};
+  assert.equal((await fixLink(input,{},{},{},fetch,false,health)).url,'https://tiktokez.com/@u/video/123');
+  assert.equal((await fixLink(input,{},{},{},fetch,true)).url,'https://www.tiktok.com/@u/video/123');
+  assert.equal((await fixLink(input,{},{},{tiktok:0})).url,input);
 });
 test('HTTP 403 on a provider does not prematurely declare a link failed',async()=>{
   let count=0;const r=await fixLink('https://twitter.com/u/status/1',{}, {}, {},async()=>{count++;return new Response(null,{status:403});});
@@ -569,7 +590,7 @@ test('sender mode none has no attribution and keeps official Instagram controls'
   assert.ok(!sent.data.reply_markup.inline_keyboard[0][0].url);
 });
 
-for (const [offset, key] of ['kkclip', 'kk', 'ee', 'revived'].entries()) test('retired Instagram option falls back and backup restores: '+key,async()=>{
+for (const [offset, key] of ['kkclip', 'kk', 'ee', 'revived', 'vx'].entries()) test('retired Instagram option falls back and backup restores: '+key,async()=>{
   const chat=-5604-offset;
   await db.prepare('INSERT INTO provider_settings VALUES(?,?,?)').bind(chat,'instagram',key).run();
   calls.length=0;await update(message('https://instagram.com/reel/RetiredProvider/',5,chat));
@@ -580,7 +601,7 @@ for (const [offset, key] of ['kkclip', 'kk', 'ee', 'revived'].entries()) test('r
   assert.match(calls.find(c=>c.method==='sendMessage').data.text,/Settings restored/);
   assert.equal((await db.prepare('SELECT provider FROM provider_settings WHERE chat_id=? AND platform=?').bind(chat,'instagram').first()).provider,'embeds');
 });
-for(const host of ['kkclip.com','kkinstagram.com','eeinstagram.com','vxinstagram.com','fkinstagram.com'])test('retired Instagram host converts to official link and default preview: '+host,async()=>{
+for(const host of ['kkclip.com','kkinstagram.com','eeinstagram.com','vxinstagram.com','fkinstagram.com','fxig.seria.moe'])test('retired Instagram host converts to official link and default preview: '+host,async()=>{
   const fixed=await fixLink(`https://${host}/reel/RetiredHost/?xtok=secret`);
   assert.equal(fixed.url,'https://instagram.com/reel/RetiredHost/');
   assert.equal(fixed.preview,'https://ig.embeds.now/reel/RetiredHost/');
@@ -589,8 +610,8 @@ test('Instagram retry rotation contains no retired providers',async()=>{
   calls.length=0;await update(message('/providers',5,-5603));
   const text=calls.find(c=>c.method==='sendMessage').data.text;
   const instagram=text.split('<b>instagram</b>:')[1].split('\n')[1];
-  assert.match(instagram, /embeds, uu, to, zz, vx, ins/);
-  assert.doesNotMatch(instagram, /\b(?:ee|revived|kk|kkclip)\b/);
+  assert.match(instagram, /embeds, uu, to, zz, fx, ins/);
+  assert.doesNotMatch(instagram, /\b(?:ee|revived|kk|kkclip|vx)\b/);
 });
 
 
@@ -637,7 +658,7 @@ test('YouTube opt-out and platform disabling remain effective with Koutube selec
 });
 
 
-for(const [key,host] of [['to','toinstagram.com'],['embeds','ig.embeds.now'],['vx','fxig.seria.moe'],['ins','ins.so']])
+for(const [key,host] of [['to','toinstagram.com'],['embeds','ig.embeds.now'],['fx','fxinstagram.com'],['ins','ins.so']])
  test('Kyrela Instagram provider preserves official URL and cleaned preview: '+key,async()=>{
   const raw='https://instagram.com/reel/C6bfaFzIqqR/?unknown_share=secret&img_index=2';
   const fixed=await fixLink(raw,{}, {instagram:key});
@@ -649,8 +670,8 @@ for(const [key,host] of [['to','toinstagram.com'],['embeds','ig.embeds.now'],['v
  });
 for(const path of ['/grimkujow/p/DKMv_h9o_Oj/','/olafurw/reel/C6bfaFzIqqR/','/reels/C6bfaFzIqqR/'])
  test('Instagram post path from comparison table is recognized and sanitized: '+path,async()=>{
-  const fixed=await fixLink('https://instagram.com'+path+'?new_token=secret&img_index=2',{}, {instagram:'vx'});
-  assert.equal(fixed.preview,'https://fxig.seria.moe'+path+'?img_index=2');
+  const fixed=await fixLink('https://instagram.com'+path+'?new_token=secret&img_index=2',{}, {instagram:'fx'});
+  assert.equal(fixed.preview,'https://fxinstagram.com'+path+'?img_index=2');
   assert.equal(fixed.url,'https://instagram.com'+path+'?img_index=2');
   assert.equal(new URL(stripTracking('https://instagram.com'+path+'?new_token=secret&img_index=2')).search,'?img_index=2');
  });
@@ -659,19 +680,19 @@ test('old Instagram7 URLs move to official Instagram and the active preview defa
   assert.equal(fixed.url,'https://instagram.com/reel/C6bfaFzIqqR/');
   assert.equal(fixed.preview,'https://ig.embeds.now/reel/C6bfaFzIqqR/');
 });
-test('Kyrela provider can be selected and retried with official linked attribution',async()=>{
-  const chat=-5801;await update(message('/setprovider instagram vx',7,chat));
-  calls.length=0;await update(message('https://instagram.com/reel/VxMirrorRuntime/?xtok=secret',5,chat));
+test('FxInstagram can be selected and retried with official linked attribution',async()=>{
+  const chat=-5801;await update(message('/setprovider instagram fx',7,chat));
+  calls.length=0;await update(message('https://instagram.com/reel/FxRuntime/?xtok=secret',5,chat));
   const sent=calls.find(c=>c.method==='sendMessage');
-  assert.equal(sent.data.link_preview_options.url,'https://fxig.seria.moe/reel/VxMirrorRuntime/');
-  assert.match(sent.data.text,/href="https:\/\/instagram.com\/reel\/VxMirrorRuntime\/"/);
+  assert.equal(sent.data.link_preview_options.url,'https://fxinstagram.com/reel/FxRuntime/');
+  assert.match(sent.data.text,/href="https:\/\/instagram.com\/reel\/FxRuntime\/"/);
   const data=sent.data.reply_markup.inline_keyboard.flat().find(b=>b.callback_data).callback_data;
   await update({update_id:++id,callback_query:{id:'kyrela-retry',from:{id:5},data,
-    message:{message_id:100,chat:{id:chat,type:'supergroup'},text:'Alice',entities:[{type:'text_link',offset:0,length:5,url:'https://instagram.com/reel/VxMirrorRuntime/'}]}}});
+    message:{message_id:100,chat:{id:chat,type:'supergroup'},text:'Alice',entities:[{type:'text_link',offset:0,length:5,url:'https://instagram.com/reel/FxRuntime/'}]}}});
   const edit=calls.find(c=>c.method==='editMessageText');
   assert.ok(!/kkclip|kkinstagram/.test(edit.data.link_preview_options.url));
   assert.equal(edit.data.reply_markup.inline_keyboard[0].length,1);
-  assert.match(edit.data.text,/href="https:\/\/instagram.com\/reel\/VxMirrorRuntime\/"/);
+  assert.match(edit.data.text,/href="https:\/\/instagram.com\/reel\/FxRuntime\/"/);
 });
 
 
@@ -688,8 +709,8 @@ for(const [platform,config] of Object.entries(PROVIDERS))for(const key of Object
   for(const target of [link.url,link.preview]) {
     assert.ok(!target.includes('secret'));assert.ok(!/gclid|utm_future|[?&]si=/.test(target));
   }
-  if(!Object.hasOwn(config.noauth_embed??{},key))assert.equal(new URL(link.url).hostname,config.domains[0]);
-  else assert.equal(new URL(link.url).hostname,config.options[key]);
+  const browserKey=Object.hasOwn(config.noauth_embed??{},key)?key:config.browser_provider;
+  assert.equal(new URL(link.url).hostname,browserKey?config.options[browserKey]:config.domains[0]);
   if(platform!=='instagram')assert.equal(new URL(link.url).searchParams.get('keep'),'needed');
   const formatted=formatRepost({text:raw,plainText:result.text,links:result.links,label:'Alice <3 & Bob'});
   assert.match(formatted.html,/^<i>Shared by <a href=/);
@@ -718,12 +739,12 @@ test('platform-specific host rules also clean provider URLs',async()=>{
 for(const [i,raw,expectedHost] of [
   [0,'https://youtube.com/shorts/RuntimeYoutube?si=secret&utm_new=secret','www.youtube.com'],
   [1,'https://x.com/a/status/RuntimeTwitter?gclid=secret&utm_new=secret','x.com'],
-  [2,'https://tiktok.com/@a/video/RuntimeTiktok?gclid=secret&utm_new=secret','tiktok.com'],
+  [2,'https://tiktok.com/@a/video/123?gclid=secret&utm_new=secret','tiktokez.com'],
   [3,'https://reddit.com/r/a/comments/RuntimeReddit?rdt=secret&utm_new=secret','reddit.com'],
   [4,'https://facebook.com/reel/RuntimeFacebook?mibextid=secret&comment_id=10&reply_comment_id=20','facebook.com'],
   [5,'https://bsky.app/profile/a/post/RuntimeBluesky?utm_new=secret','bsky.app'],
 ]) {
-  test('runtime shared presentation and official sanitized target: '+expectedHost,async()=>{
+  test('runtime shared presentation and sanitized target: '+expectedHost,async()=>{
     calls.length=0;await update(message(raw,5,-5900-i));
     const sent=calls.find(c=>c.method==='sendMessage');assert.ok(sent);
     assert.match(sent.data.text,/^<i>Shared by <a href=/);
@@ -894,6 +915,7 @@ test('a stored full original is used when diagnosing a rewritten message',async(
 
 // Conservative background health policy: public samples only, never user posts.
 const publicCard=()=>new Response('<meta property="og:title" content="Author"><meta property="og:image" content="https://cdn.example/image.jpg">',{headers:{'Content-Type':'text/html'}});
+const publicVideo=()=>new Response('<meta property="og:video:secure_url" content="https://cdn.example/video.mp4">',{headers:{'Content-Type':'text/html'}});
 const healthStore=()=>new Store(db);
 async function resetHealthAt(platform,provider,stamp) {
   await db.prepare('DELETE FROM provider_health').run();await db.prepare('DELETE FROM provider_probe_cursor').run();
@@ -901,23 +923,23 @@ async function resetHealthAt(platform,provider,stamp) {
   assert.ok(start>=0);await db.prepare('INSERT INTO provider_probe_cursor VALUES(1,?,?)').bind(start,Math.floor(stamp/3600)-1).run();
 }
 test('three corroborated public-content failures are required before a temporary cooldown',async()=>{
-  const stamp=Math.floor(Date.now()/1000)-7200,store=healthStore();await resetHealthAt('instagram','vx',stamp);
-  const plan=probePlan(),start=plan.findIndex(p=>p.platform==='instagram'&&p.provider==='vx');
-  const net=async url=>new URL(url).hostname==='fxig.seria.moe'?new Response('',{status:404}):publicCard();
+  const stamp=Math.floor(Date.now()/1000)-7200,store=healthStore();await resetHealthAt('instagram','fx',stamp);
+  const plan=probePlan(),start=plan.findIndex(p=>p.platform==='instagram'&&p.provider==='fx');
+  const net=async url=>new URL(url).hostname==='fxinstagram.com'?new Response('',{status:404}):publicVideo();
   for(let n=0;n<3;n++) {
     if(n)await db.prepare('UPDATE provider_probe_cursor SET cursor=?').bind(start).run();
     await runHealthChecks(store,{net,stamp:stamp+n*3600,batchSize:1});
-    const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='vx'").first();
+    const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='fx'").first();
     assert.equal(row.failures,n+1);assert.equal(quarantined(row,stamp+n*3600),n===2);
   }
-  const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='vx'").first();
+  const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='fx'").first();
   assert.equal(row.cooldown_until,stamp+7200+6*3600);
   await db.prepare('DELETE FROM provider_health').run();
 });
 test('403s, unconfirmed failures and profile observations cannot quarantine providers',async()=>{
   const stamp=Math.floor(Date.now()/1000),store=healthStore();
   for(const kind of ['blocked','all-failed','profile']) {
-    const platform=kind==='profile'?'facebook':'instagram',provider=kind==='profile'?'bed':'vx';
+    const platform=kind==='profile'?'facebook':'instagram',provider=kind==='profile'?'bed':'fx';
     await resetHealthAt(platform,provider,stamp);
     const index=probePlan().findIndex(p=>p.platform===platform&&p.provider===provider);
     for(let n=0;n<3;n++) {
@@ -930,11 +952,11 @@ test('403s, unconfirmed failures and profile observations cannot quarantine prov
   await db.prepare('DELETE FROM provider_health').run();
 });
 test('healthy samples recover a provider and repeated cron delivery is idempotent',async()=>{
-  const stamp=Math.floor(Date.now()/1000),store=healthStore();await resetHealthAt('instagram','vx',stamp);
-  await db.prepare("INSERT INTO provider_health VALUES('instagram','vx',3,?,?,0,404,'confirmed_sample_failure')").bind(stamp+3600,stamp-3600).run();
-  let count=0;const net=async()=>{count++;return publicCard();};
+  const stamp=Math.floor(Date.now()/1000),store=healthStore();await resetHealthAt('instagram','fx',stamp);
+  await db.prepare("INSERT INTO provider_health VALUES('instagram','fx',3,?,?,0,404,'confirmed_sample_failure')").bind(stamp+3600,stamp-3600).run();
+  let count=0;const net=async()=>{count++;return publicVideo();};
   await runHealthChecks(store,{net,stamp,batchSize:1});const firstCount=count;
-  const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='vx'").first();
+  const row=await db.prepare("SELECT * FROM provider_health WHERE platform='instagram' AND provider='fx'").first();
   assert.equal(row.failures,0);assert.equal(row.cooldown_until,0);assert.equal(row.last_success_at,stamp);
   assert.equal((await runHealthChecks(store,{net,stamp,batchSize:1})).checked,0);assert.equal(count,firstCount);
   await db.prepare('DELETE FROM provider_health').run();
@@ -969,6 +991,38 @@ test('probe response reads are bounded and external redirects are never followed
   let callsCount=0;const redirect=await probeURL('https://eeinstagram.com/reel/Test',async()=>{callsCount++;return new Response(null,{status:302,headers:{location:'http://127.0.0.1/private'}});});
   assert.equal(redirect.kind,'uncertain');assert.equal(callsCount,1);
   assert.equal(usableMetadata('<meta property="og:title" content="Log in"><meta property="og:image" content="logo.jpg">'),false);
+});
+test('provider probes follow one verified cross-host redirect and keep the media requirement',async()=>{
+  for(const [origin,target] of [
+    ['https://zzinstagram.com/reel/Fixture/','https://hhinstagram.com/reel/Fixture/'],
+    ['https://tiktokez.com/@u/video/1','https://embedez.com/download?q=example'],
+    ['https://kktiktok.com/@u/video/1','https://v16m.tiktokcdn-us.com/media.mp4'],
+  ]){
+    const checked=[];
+    const net=async url=>{
+      checked.push(url);
+      if(url===origin)return new Response(null,{status:302,headers:{location:target}});
+      return target.includes('tiktokcdn')?new Response(null,{headers:{'Content-Type':'video/mp4'}}):publicVideo();
+    };
+    assert.equal((await probeURL(origin,net,true)).kind,'success');
+    assert.deepEqual(checked,[origin,target]);
+  }
+  const origin='https://zzinstagram.com/reel/Fixture/';
+  for(const target of ['https://hhinstagram.com.evil.example/', 'https://hhinstagram.com:8443/reel/Fixture/']){
+    let count=0;
+    const result=await probeURL(origin,async()=>{
+      count++;
+      return new Response(null,{status:302,headers:{location:target}});
+    },true);
+    assert.equal(result.kind,'uncertain');
+    assert.equal(count,1);
+  }
+  const thumbnail=await probeURL(origin,async()=>new Response(null,{headers:{'Content-Type':'image/jpeg'}}),true);
+  assert.equal(thumbnail.evidence,'no_video_metadata');
+  const misleading='<meta name="og:description" content="Sorry, that post doesn&#x27;t exist :("><meta content="FxTwitter" property="og:title">';
+  assert.equal(usableMetadata(misleading),false);
+  assert.equal(usableMetadata('<meta data-property="og:video" content="https://cdn.example/video.mp4">'),false);
+  assert.equal(usableMetadata('<meta property="og:title" content="Author > example"><meta property="og:image" content="image.jpg">'),true);
 });
 test('all configured platforms have a public observation or content sample and no private input is persisted in health state',()=>{
   for(const platform of Object.keys(PROVIDERS))assert.ok(CONTENT_SAMPLES[platform]||OBSERVATION_SAMPLES[platform]);
@@ -1291,6 +1345,51 @@ test('same-provider /refresh changes only preview URL and preserves original des
   const after=JSON.parse((await new Store(db).post(chat,sent.botId)).state_json);assert.equal(after.links[0].previewKey,before.links[0].previewKey);assert.equal(after.links[0].url,before.links[0].url);assert.deepEqual(after.original,before.original);
   assert.match(calls.at(-1).data.text,/refresh requested/);
 });
+test('TikTok inline results and older posts keep the proxy click target when preview providers change',async()=>{
+  const chat=-7422, raw='https://www.tiktok.com/@u/video/123?_t=secret';
+  const target='https://tiktokez.com/@u/video/123';
+  const sent=await createPost(raw,chat), store=new Store(db);
+  const row=await store.post(chat,sent.botId), post=JSON.parse(row.state_json);
+  post.links[0].url='https://www.tiktok.com/@u/video/123';
+  await store.savePost(chat,row.bot_msg_id,row.source_msg_id,row.user_id,post,row.ts);
+  calls.length=0;
+  await update(message('/refresh',5,chat,{reply_to_message:{message_id:sent.botId}}));
+  const edited=calls.find(c=>c.method==='editMessageText').data;
+  assert.ok(edited.text.includes(target));
+  assert.equal(new URL(edited.link_preview_options.url).hostname,'tnktok.com');
+  const saved=JSON.parse((await store.post(chat,sent.botId)).state_json);
+  assert.equal(saved.links[0].url,target);
+  assert.deepEqual(saved.original,post.original);
+  calls.length=0;
+  await click(sent,chat,edited.reply_markup.inline_keyboard[0][0].callback_data);
+  const retried=calls.find(c=>c.method==='editMessageText').data;
+  assert.ok(retried.text.includes(target));
+  assert.equal(new URL(retried.link_preview_options.url).hostname,'tiktokez.com');
+  calls.length=0;
+  await update({update_id:++id,inline_query:{id:'tiktok-click-proxy',from:{id:5},query:raw}});
+  const results=calls.find(c=>c.method==='answerInlineQuery').data.results;
+  assert.ok(results.length>1);
+  assert.ok(results.every(r=>r.input_message_content.message_text===target));
+});
+test('/refresh moves a stored retired provider to the default and preserves undo',async()=>{
+  const chat=-7421,sent=await createPost('https://instagram.com/reel/RefreshRetired/?img_index=2',chat),store=new Store(db);
+  const row=await store.post(chat,sent.botId),post=JSON.parse(row.state_json);
+  const link=post.links[0];
+  link.key='vx';link.previewKey='vx';link.preview='https://fxig.seria.moe/reel/RefreshRetired/?img_index=2';
+  await store.savePost(chat,row.bot_msg_id,row.source_msg_id,row.user_id,post,row.ts);
+  calls.length=0;providerCalls.length=0;
+  await update(message('/refresh',5,chat,{reply_to_message:{message_id:sent.botId}}));
+  const edited=calls.find(call=>call.method==='editMessageText').data;
+  const preview=new URL(edited.link_preview_options.url);
+  assert.equal(preview.hostname,'ig.embeds.now');
+  assert.equal(preview.searchParams.get('img_index'),'2');
+  assert.ok(preview.searchParams.has('_kk_refresh'));
+  assert.equal(providerCalls.length,0);
+  const saved=JSON.parse((await store.post(chat,sent.botId)).state_json);
+  assert.equal(saved.links[0].url,link.url);
+  assert.deepEqual(saved.original,post.original);
+  assert.match(calls.at(-1).data.text,/previous provider was retired/);
+});
 test('new chats leave ordinary duplicate messages alone until textspam is explicitly enabled',async()=>{
   const chat=-7208,store=new Store(db);await store.setSetting(chat,'enabled',1);
   assert.equal((await store.settings(chat)).settings.text_spam,0);
@@ -1424,7 +1523,7 @@ test('storage safety carries across UTC days while daily row allowances reset',a
 test('repair checks alternatives and edits once, preserving the original destination and undo',async()=>{
   const chat=-7401,sent=await createPost('Context https://instagram.com/reel/RepairMe/?share_id=secret',chat),store=new Store(db);
   const before=await store.original(chat,sent.botId);providerCalls.length=0;calls.length=0;
-  providerResponse=url=>url.hostname==='uuinstagram.com'?new Response('<meta property="og:title" content="A real post"><meta property="og:image" content="https://cdn.example/photo.jpg">',{headers:{'Content-Type':'text/html'}}):new Response('',{status:403});
+  providerResponse=url=>url.hostname==='uuinstagram.com'?publicVideo():new Response('',{status:403});
   try {
     const response=await update(message('/repair',5,chat,{reply_to_message:{message_id:sent.botId}}));assert.equal(response.response.status,200);
     assert.equal(providerCalls.length,1);const edit=calls.find(c=>c.method==='editMessageText');assert.ok(edit);assert.match(edit.data.text,/href="https:\/\/instagram.com\/reel\/RepairMe\/"/);
@@ -1446,7 +1545,7 @@ test('repair skips an Instagram error card served with HTTP 200', async () => {
   providerCalls.length = 0;
   calls.length = 0;
   providerResponse = url => Object.hasOwn(errorCards, url.hostname)
-    ? new Response(errorCards[url.hostname]) : publicCard();
+    ? new Response(errorCards[url.hostname]) : publicVideo();
   try {
     await update(message('/repair', 5, chat, {reply_to_message: {message_id: sent.botId}}));
     assert.deepEqual(providerCalls.map(url => new URL(url).hostname), ['uuinstagram.com', 'toinstagram.com', 'zzinstagram.com']);
@@ -1464,9 +1563,9 @@ test('inconclusive repair preserves the preview and continues with the next prov
   const store = new Store(db);
   const before = JSON.parse((await store.post(chat, sent.botId)).state_json);
   providerCalls.length = 0;
-  providerResponse = url => url.hostname === 'fxig.seria.moe'
-    ? new Response('<meta property="og:title" content="A real post"><meta property="og:image" content="https://cdn.example/photo.jpg">')
-    : new Response('', {status: 429});
+  providerResponse = url => url.hostname === 'fxinstagram.com'
+    ? publicVideo()
+    : url.hostname === 'uuinstagram.com' ? publicCard() : new Response('', {status: 429});
   const repair = () => update(message('/repair', 5, chat, {reply_to_message: {message_id: sent.botId}}));
   try {
     calls.length = 0;
@@ -1482,7 +1581,7 @@ test('inconclusive repair preserves the preview and continues with the next prov
     calls.length = 0;
     await repair();
     assert.equal(providerCalls.length, 4);
-    assert.match(calls.find(call => call.method === 'editMessageText').data.link_preview_options.url, /fxig\.seria\.moe/);
+    assert.match(calls.find(call => call.method === 'editMessageText').data.link_preview_options.url, /fxinstagram\.com/);
   } finally {
     providerResponse = null;
   }
@@ -1495,7 +1594,7 @@ test('repair never probes spoiler links',async()=>{
 });
 test('repair replay reconciles its frozen edit without probing the providers again',async()=>{
   const chat=-7404,sent=await createPost('https://instagram.com/reel/RepairReplay/',chat),store=new Store(db),query={from:{id:5},command_id:987,message:{message_id:sent.botId,chat:{id:chat,type:'supergroup'}},data:'a:repair'};
-  let probes=0,edits=0;const tg={net:async()=>{probes++;return new Response('<meta property="og:title" content="Photo"><meta property="og:image" content="https://cdn.example/image">');},call:async()=>{edits++;},send:async()=>{}};
+  let probes=0,edits=0;const tg={net:async()=>{probes++;return publicVideo();},call:async()=>{edits++;},send:async()=>{}};
   const original=store.commitOperation.bind(store);let fail=true;store.commitOperation=async op=>{if(fail){fail=false;throw new Error('database temporarily unavailable');}return original(op);};
   await assert.rejects(postCallback(query,store,tg,{operation_id:'repair-replay'}));await postCallback(query,store,tg,{operation_id:'repair-replay'});assert.equal(probes,1);assert.equal(edits,2);assert.equal((await store.operation('repair-replay')).state,'done');
 });
@@ -1518,7 +1617,7 @@ test('private appearance defaults inherit into groups and inline, while group ov
 test('inline alternatives preserve all text and official links and avoid provider fetches',async()=>{
   calls.length=0;providerCalls.length=0;providerResponse=()=>{throw new Error('inline must not probe');};
   try {await update({update_id:++id,inline_query:{id:'provider-choices',from:{id:5},query:'Here https://instagram.com/reel/InlineProviders/?igsh=secret and https://x.com/a/status/InlineProviders?s=20 thanks'}});
-    const results=calls.find(c=>c.method==='answerInlineQuery').data.results;assert.equal(providerCalls.length,0);assert.ok(results.some(r=>r.title==='instagram · EMBEDS'));assert.ok(results.some(r=>r.title==='instagram · VX'));
+    const results=calls.find(c=>c.method==='answerInlineQuery').data.results;assert.equal(providerCalls.length,0);assert.ok(results.some(r=>r.title==='instagram · EMBEDS'));assert.ok(results.some(r=>r.title==='instagram · FX'));
     assert.ok(results.every(r=>r.input_message_content.message_text==='Here https://instagram.com/reel/InlineProviders/ and https://x.com/a/status/InlineProviders thanks'));assert.ok(new Set(results.map(r=>r.id)).size===results.length);
   }finally{providerResponse=null;}
 });
@@ -1630,7 +1729,7 @@ test('tracking variants share a duplicate key while carousel selection and playb
 test('a whole exported backup round-trips beyond the old statement limit and removes stale settings', async () => {
   const chat = -7506, store = new Store(db);
   for (let user = 40; user < 60; user++) await store.mute(chat, user, true);
-  await store.choose(chat, 'instagram', 'vx');
+  await store.choose(chat, 'instagram', 'fx');
   await store.opt(chat, 60, true);
   await store.setAppearance(chat, 60, 'attribution', 0);
   backup = await store.export(chat);

@@ -33,7 +33,7 @@ PLATFORM_EMOJI = {
 }
 
 # Provider configurations. See cloudflare/PROVIDER_REVIEW.md for refresh evidence.
-PROVIDER_REVISION = "2026-11-26"
+PROVIDER_REVISION = "2026-12-05"
 PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.be', 'koutu.be'],
                          'options': {'native': 'www.youtube.com', 'koutube': 'koutube.com'}},
  'instagram': {'default': 'embeds',
@@ -43,8 +43,9 @@ PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.
                            'uu': 'uuinstagram.com',
                            'to': 'toinstagram.com',
                            'zz': 'zzinstagram.com',
-                           'vx': 'fxig.seria.moe',
-                           'ins': 'ins.so'}},
+                           'fx': 'fxinstagram.com',
+                           'ins': 'ins.so'},
+               'retired_options': {'vx': 'fxig.seria.moe'}},
  'twitter': {'default': 'vx',
              'domains': ['twitter.com', 'x.com'],
              'options': {'vx': 'vxtwitter.com',
@@ -57,6 +58,9 @@ PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.
              'noauth_embed': {'xcancel': 'vx'}},
  'tiktok': {'default': 'tnk',
             'domains': ['tiktok.com'],
+            'browser_provider': 'ez',
+            'browser_short_hosts': {'vm.tiktok.com': 'vm.tiktokez.com',
+                                    'vt.tiktok.com': 'vt.tiktokez.com'},
             'options': {'tnk': 'tnktok.com',
                         'ez': 'tiktokez.com',
                         'kk': 'kktiktok.com',
