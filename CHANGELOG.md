@@ -8,13 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Check a specific public post across its platform’s providers with `tools/check_providers.py --platform … --url …`.
+
 ### Changed
 
-- Use Embeds.now as the default Instagram preview. Switch `vx` to its working mirror, retire the Eeinstagram and InstaFix Revived preview options, and recognise the old domains on pasted links.
+- Use Embeds.now as the default Instagram preview. Replace the unavailable VX mirror with FxInstagram (`fx`) and retire the Eeinstagram and InstaFix Revived options. Old domains remain usable as pasted links. Retry and refresh can recover previously shared posts.
 - Skip Instagram provider error cards during `/repair` and scheduled checks even when the provider returns HTTP 200.
 
 ### Fixed
 
+- Require video evidence when repairing reels and TikTok videos. Recognise verified Zzinstagram, EmbedEZ and KKTikTok redirects within the existing probe budget, and reject more HTTP 200 error cards.
+- Use a public X photo post that currently returns cards from both control backends.
 - Check Cloudflare bindings and the D1 migration plan before uploading. Apply migrations only after the strict upload succeeds.
 - Gate production on GitHub branch and environment protections and evidence that the exact tested bundle passed Telegram, backup, cron and rollback checks on staging.
 

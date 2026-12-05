@@ -250,3 +250,31 @@ The old provider domains are accepted as pasted links. Stored choices for
 retired providers fall back to the new default. The checks verified response
 metadata and direct image responses. Telegram playback depends on its crawler
 and client. This update adds no per-message probes or D1 migrations.
+
+## Provider refresh — 5 December 2026
+
+Requests used the Telegram crawler user agent and public examples. Instagram
+samples covered the reported reel `DgKDChjK7IP`, reel `C6bfaFzIqqR`, carousel
+`DKMv_h9o_Oj` with `img_index=2`, photo `DBPVOg2TonD`, and missing
+`AAAAAAAAAAA` as a control.
+
+| Provider | Observation and decision |
+| --- | --- |
+| Instagram `embeds` | Returned video metadata for both reels and image metadata for the carousel and photo. Remains the default. |
+| Instagram `vx` → `fx` | `fxig.seria.moe` returned HTTP 404 on all four public samples. `fxinstagram.com` returned video on both reels, images on the carousel and photo, and 404 on the missing control. |
+| Instagram `zz` | Redirected the reported reel to `hhinstagram.com`, which supplied matching video metadata. The other samples returned usable metadata directly. |
+| EmbedEZ for X, TikTok and Reddit | Sample links redirected to `embedez.com/download`. The final pages contained matching post metadata, including video for the sampled TikTok. The catalogue entries stay selectable. |
+| TikTok `kk` | Both sampled video routes redirected to `v16m.tiktokcdn-us.com`. The mxmtoon sample resolved to HTTP 200 `video/mp4`. |
+| X health controls | The previous second sample returned a missing-post card or timed out. `BarackObama/status/266031293945503744` returned matching text and photo metadata from both VX and FxTwitter. |
+
+The replacement uses a different key so that health observations for the
+retired VX host do not carry over. Saved choices and imports use Embeds.now.
+The old host remains recognised on pasted links. The open-source FxInstagram
+[maintainer documentation](https://github.com/mynameistito/fxinstagram/blob/main/README.md)
+describes supported URL shapes.
+
+Only the observed cross-host routes are accepted during Worker probes. Each
+provider check still allows at most one redirect and reads at most 8 KiB of
+metadata. The catalogue changes require no D1 migration or additional request
+on normal link shares. These checks verify provider responses. Telegram playback
+needs a staging chat check.

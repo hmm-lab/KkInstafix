@@ -1,4 +1,4 @@
-import {probeURL} from './health.js';
+import {expectsVideo,probeURL} from './health.js';
 import {PROVIDERS} from './config.js';
 import {captureOriginal,entityHTML,hasProtectedLinks} from './formatting.js';
 import {fixedFor,processText,senderLabel,trim,stripTracking} from './links.js';
@@ -51,7 +51,10 @@ export async function postView(post,existingRender=null) {
       const keys=Object.keys(config.options),idx=keys.indexOf(selected.key);
       const backends=keys.filter(k=>!Object.hasOwn(config.noauth_embed??{},k));
       const active=selected.previewKey??backend(selected.platform,selected.key);
-      keyboard.inline_keyboard.push([{text:`↻ Retry · ${active==='native'?'Native':active.toUpperCase()} · ${Math.max(0,backends.indexOf(active))+1}/${backends.length}`,callback_data:`e:${selected.platform}:${(idx+1)%keys.length}:${(await hash(linkIdentity(selected.url,selected.platform))).slice(0,12)}`}]);
+      const position=backends.indexOf(active);
+      const label=position>=0?`${active==='native'?'Native':active.toUpperCase()} · ${position+1}/${backends.length}`:
+        active==='original'?'Original':'Provider retired';
+      keyboard.inline_keyboard.push([{text:`↻ Retry · ${label}`,callback_data:`e:${selected.platform}:${(idx+1)%keys.length}:${(await hash(linkIdentity(selected.url,selected.platform))).slice(0,12)}`}]);
     }
   }
   return {...rendered,preview:rendered.protectedLinks?{is_disabled:true}:{is_disabled:false,url:selected.preview??selected.url,prefer_large_media:post.preview_size!=='compact',prefer_small_media:post.preview_size==='compact',show_above_text:true},keyboard};
@@ -126,6 +129,7 @@ export async function postCallback(query,store,tg,ctx={}) {
     const fresh=await store.post(chat,msg.message_id);
     if(!fresh){await answer('These controls have expired. Send the link again.');return true;}
     const post=JSON.parse(fresh.state_json),[kind,arg,target]=query.data.split(':');
+    let retiredPreview=false;
     const original=post.original,text=original.text??original.caption??'',entities=original.entities??original.caption_entities??[];
     if(hasProtectedLinks(text,entities,messageLinks(text,entities))){await answer('This link is hidden by a spoiler; preview remains disabled.');return true;}
     if(kind==='p') {
@@ -147,11 +151,12 @@ export async function postCallback(query,store,tg,ctx={}) {
         return true;
       }
       let selected, fixed;
-      // Bound each attempt to three providers, including any same-host redirects.
+      const requireVideo = expectsVideo(platform, link.url);
+      // Three providers, with at most one verified redirect per provider.
       const attempted = candidates.slice(0, 3);
       for (const key of attempted) {
         const candidate = fixedFor(link.url, platform, key);
-        if ((await probeURL(candidate.preview, tg.net)).kind === 'success') {
+        if ((await probeURL(candidate.preview, tg.net, requireVideo)).kind === 'success') {
           selected = key;
           fixed = candidate;
           break;
@@ -162,7 +167,7 @@ export async function postCallback(query,store,tg,ctx={}) {
         const saved = JSON.parse(fresh.state_json);
         saved.links[post.preview_index ?? 0].repairAfter = attempted.at(-1);
         await store.savePost(chat, fresh.bot_msg_id, fresh.source_msg_id, fresh.user_id, saved, fresh.ts);
-        await answer('Could not verify an alternative preview. The current post was kept. Try /repair again after the cooldown to continue checking.');
+        await answer(`Could not verify an alternative ${requireVideo?'video preview':'preview'}. The current post was kept. Try /repair again after the cooldown to continue checking.`);
         return true;
       }
       delete link.repairAfter;
@@ -172,6 +177,15 @@ export async function postCallback(query,store,tg,ctx={}) {
     } else if(kind==='r') {
       sanitisePost(post);const link=post.links[post.preview_index];
       if(!link){await answer('No link is available to refresh.');return true;}
+      const config=PROVIDERS[link.platform];
+      if(Object.hasOwn(config?.retired_options??{},link.previewKey??backend(link.platform,link.key))){
+        retiredPreview=true;
+        const fixed=fixedFor(link.url,link.platform,config.default);
+        if(!link.browserKey)link.url=fixed.url;
+        link.key=config.default;link.previewKey=config.default;link.preview=fixed.preview;
+        delete link.repairAfter;
+        post.tried[identity(link)]=[...new Set([...(post.tried[identity(link)]??[]),config.default])];
+      }
       const preview=new URL(link.preview??link.url);preview.searchParams.set('_kk_refresh',(await hash(opid)).slice(0,12));link.preview=preview.href;
     } else {
       const link=post.links[post.preview_index??0],p=arg,fingerprint=query.data.split(':')[3];
@@ -196,7 +210,11 @@ export async function postCallback(query,store,tg,ctx={}) {
     }
     const op=await store.prepareOperation(opid,chat,msg.message_id,post,'callback');
     await applyOperation(op,store,tg,ctx);
-    await answer(kind==='a'?'Preview repaired using verified metadata. Playback still depends on Telegram.':kind==='r'?'Preview refresh requested. Telegram may reuse its cached preview.':kind==='p'?`Preview: link ${post.preview_index+1}`:`Provider: ${post.links[post.preview_index].previewKey}`);
+    const selected=post.links[post.preview_index];
+    await answer(kind==='a'?'Preview repaired using verified metadata. Playback still depends on Telegram.':
+      kind==='r'?(retiredPreview?`Preview refresh requested through ${selected.previewKey}. The previous provider was retired.`:
+        'Preview refresh requested. Telegram may reuse its cached preview.'):
+      kind==='p'?`Preview: link ${post.preview_index+1}`:`Provider: ${selected.previewKey}`);
     return true;
   } catch(error) {
     if([400,403].includes(error.code)){await answer('Telegram could not update this preview. Try again or send the link again.');return true;}

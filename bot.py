@@ -464,6 +464,8 @@ def get_platform(netloc: str, path: str) -> Optional[str]:
             continue
         if plat == "furtrack" and not re.fullmatch(r"/p/\d+/?", path):
             continue
+        if host in cfg.get("retired_options", {}).values():
+            return plat
         for dom in cfg["domains"]:
             if host == dom or host.endswith("." + dom):
                 return plat
@@ -1580,7 +1582,7 @@ async def _cmd_setprovider(msg, parts, context, chat_id):
     if len(parts) != 3:
         await msg.reply_text(
             "Usage: <code>/setprovider &lt;platform&gt; &lt;key&gt;</code>\n"
-            "Example: <code>/setprovider instagram vx</code>\n\n"
+            "Example: <code>/setprovider instagram fx</code>\n\n"
             "Use /providers to see all platforms and available keys.",
             parse_mode="HTML",
         )

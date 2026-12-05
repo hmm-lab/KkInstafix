@@ -8,7 +8,7 @@ export const PROBE_BATCH_SIZE=4;
 export const CONTENT_SAMPLES={
   instagram:['https://instagram.com/reel/C6bfaFzIqqR/','https://instagram.com/p/DKMv_h9o_Oj/?img_index=2'],
   youtube:['https://www.youtube.com/watch?v=dQw4w9WgXcQ','https://www.youtube.com/watch?v=CpJSgoOD1-Y'],
-  twitter:['https://twitter.com/jack/status/20','https://twitter.com/BarackObama/status/828144193238405120'],
+  twitter:['https://twitter.com/jack/status/20','https://twitter.com/BarackObama/status/266031293945503744'],
   tiktok:['https://www.tiktok.com/@mxmtoon/video/7354154112285527339','https://www.tiktok.com/@legendaryjay_/video/7340835370520759595'],
   bluesky:['https://bsky.app/profile/bsky.app/post/3n22yg6lg2k2f','https://bsky.app/profile/damjef.bsky.social/post/3mzsgbnati22w'],
 };
@@ -23,6 +23,22 @@ export const OBSERVATION_SAMPLES={
   weibo:'https://weibo.com/rmrb',xiaohongshu:'https://xhslink.com/',pinterest:'https://pinterest.com/',
 };
 export {quarantined,pickHealthy,eligibleAlternatives,healthLabel} from './provider-policy.js';
+const videoType = /^video\//i;
+const mediaType = /^(video|image|audio)\//i;
+const redirectHosts = new Map([
+  ['zzinstagram.com', 'hhinstagram.com'],
+  ['xeezz.com', 'embedez.com'],
+  ['tiktokez.com', 'embedez.com'],
+  ['redditez.com', 'embedez.com'],
+  ['kktiktok.com', 'v16m.tiktokcdn-us.com'],
+]);
+
+export function expectsVideo(platform, raw) {
+  const path = new URL(raw).pathname;
+  return (platform === 'instagram' && /^\/(?:[^/]+\/)?(?:reels?|tv)\/[^/]+/i.test(path)) ||
+    (platform === 'tiktok' && /^\/@[^/]+\/video\/\d+(?:\/|$)/i.test(path));
+}
+
 async function prefix(stream,limit=8192) {
   if(!stream)return {body:'',truncated:false};
   const reader=stream.getReader(),parts=[];let size=0;
@@ -32,25 +48,32 @@ async function prefix(stream,limit=8192) {
   const data=new Uint8Array(size);let at=0;for(const p of parts){data.set(p,at);at+=p.length;}
   return {body:new TextDecoder().decode(data),truncated:size>=limit};
 }
-const attr=(tag,name)=>new RegExp('\\b'+name+'\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))','i').exec(tag)?.slice(1).find(v=>v!==undefined)??'';
-export function usableMetadata(body,type='text/html') {
-  if(/^(video|image|audio)\//i.test(type))return true;
-  const values={};for(const tag of body.match(/<meta\b[^>]*>/gi)??[]) {
-    const key=(attr(tag,'property')||attr(tag,'name')).toLowerCase();values[key]=attr(tag,'content');
+export function usableMetadata(body,type='text/html',requireVideo=false) {
+  if(mediaType.test(type))return !requireVideo||videoType.test(type);
+  const values=Object.create(null);
+  for(const tag of body.match(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)??[]) {
+    const attrs=Object.create(null);
+    for (const [,name,doubleQuoted,singleQuoted,unquoted] of tag.matchAll(/\s([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      attrs[name.toLowerCase()] = doubleQuoted ?? singleQuoted ?? unquoted;
+    }
+    const key=(attrs.property||attrs.name||'').toLowerCase();
+    if (attrs.content?.trim()) values[key] = attrs.content.trim();
   }
   const title=(values['og:title']||values['twitter:title']||'').trim();
-  const description=(values['og:description']||values['twitter:description']||'').trim();
-  if(/^(?:fxinstagram|embed fixer|embed fixes|embedez)$/i.test(title)&&!values['og:video']&&!values['og:video:url'])return false;
+  const description=(values['og:description']||values['twitter:description']||'').replace(/&#(?:0*39|x0*27);|&apos;|’/gi, "'");
+  const video=values['og:video']||values['og:video:url']||values['og:video:secure_url']||values['twitter:player:stream'];
+  if(/^(?:fxinstagram|embed fixer|embed fixes|embedez)$/i.test(title)&&!video)return false;
   if(/^(?:fix instagram embeds|furtrack)$/i.test(title)&&/^post not found\b/i.test(description))return false;
-  if (/^embeds\.now$/i.test(title)) {
-    const status = description.replace(/&#39;|&apos;|’/gi, "'");
-    if (/^(?:sorry, this link couldn't be loaded|this doesn't exist anymore, is private)\b/i.test(status)) return false;
-  }
+  if (/^embeds\.now$/i.test(title)&&/^(?:sorry, this link couldn't be loaded|this doesn't exist anymore, is private)\b/i.test(description)) return false;
+  if (/^(?:fxtwitter|fixupx)$/i.test(title)&&/^sorry, that post doesn.t exist/i.test(description))return false;
+  if (/^vxreddit$/i.test(title)&&/^failed to get data from reddit\b/i.test(description))return false;
   if(/^unknown$/i.test(title)&&/purpose of EmbedEZ/i.test(description))return false;
-  if(/log\s*in|sign\s*up|not found|unavailable|access denied|something went wrong|^notice$|^embed failed$|^failed to get post\b/i.test(title))return false;
-  return !!((title&&(values['og:image']||values['og:image:url']||values['twitter:image']||values['og:description']||values['twitter:description']))||values['og:video']||values['og:video:url']||values['twitter:player:stream']);
+  if(/log\s*in|sign\s*up|not found|unavailable|access denied|something went wrong|^notice$|^embed failed$|^failed to get post\b|^couldn.t load this instagram post\b/i.test(title))return false;
+  return !!(video||(!requireVideo&&title&&(values['og:image']||values['og:image:url']||
+    values['og:image:secure_url']||values['twitter:image']||description)));
 }
-export async function probeURL(url,net=fetch) {
+export async function probeURL(url,net=fetch,requireVideo=false) {
+  const origin = new URL(url).hostname.replace(/^www\./,'');
   let current=url;
   for(let hop=0;hop<2;hop++) {
     try {
@@ -58,16 +81,30 @@ export async function probeURL(url,net=fetch) {
       const status=response.status;
       if(status>=300&&status<400) {
         await response.body?.cancel();
-        const next=new URL(response.headers.get('location')??'',current);
-        if(next.protocol==='https:'&&!next.username&&!next.password&&next.hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,'')&&hop===0){current=next.href;continue;}
+        const location=response.headers.get('location');
+        const next=location?new URL(location,current):null;
+        const host=next?.hostname.replace(/^www\./,'');
+        const knownRedirect = next&&host===redirectHosts.get(origin)&&(host!=='embedez.com'||next.pathname==='/download');
+        if(hop===0&&next?.protocol==='https:'&&!next.port&&!next.username&&!next.password&&
+            (host===origin||knownRedirect)){current=next.href;continue;}
         return {status,kind:'uncertain',evidence:'redirect_needs_review'};
       }
       if([401,403,429].includes(status)){await response.body?.cancel();return {status,kind:'uncertain',evidence:'access_blocked_or_limited'};}
       if(status!==200){await response.body?.cancel();return {status,kind:'failure',evidence:'http_error'};}
       const type=response.headers.get('Content-Type')??'';
-      if(/^(image|video|audio)\//i.test(type)){await response.body?.cancel();return {status,kind:'success',evidence:'content_metadata'};}
+      if(mediaType.test(type)){
+        await response.body?.cancel();
+        return !requireVideo||videoType.test(type)?{status,kind:'success',evidence:'content_metadata'}:
+          {status,kind:'failure',evidence:'no_video_metadata'};
+      }
+      if(origin==='kktiktok.com'&&hop>0){
+        await response.body?.cancel();
+        return {status,kind:'failure',evidence:'no_usable_metadata'};
+      }
       const {body,truncated}=await prefix(response.body);
-      return usableMetadata(body,type)?{status,kind:'success',evidence:'content_metadata'}:truncated?{status,kind:'uncertain',evidence:'metadata_prefix_truncated'}:{status,kind:'failure',evidence:'no_usable_metadata'};
+      return usableMetadata(body,type,requireVideo)?{status,kind:'success',evidence:'content_metadata'}:
+        truncated?{status,kind:'uncertain',evidence:'metadata_prefix_truncated'}:
+          {status,kind:'failure',evidence:requireVideo?'no_video_metadata':'no_usable_metadata'};
     }catch{return {status:null,kind:'uncertain',evidence:'network_or_timeout'};}
   }
   return {status:null,kind:'uncertain',evidence:'redirect_needs_review'};
@@ -93,14 +130,15 @@ export async function runHealthChecks(store,{net=fetch,stamp=Math.floor(Date.now
     const cfg=PROVIDERS[item.platform];
     const curated=CONTENT_SAMPLES[item.platform],samples=curated??[OBSERVATION_SAMPLES[item.platform]??'https://'+cfg.domains[0]+'/'];
     const results=[];
-    for(const raw of samples)results.push(await probeURL(applyProvider(raw,item.platform,item.provider),net));
+    const probe=(raw,key)=>probeURL(applyProvider(raw,item.platform,key),net,expectsVideo(item.platform,raw));
+    for(const raw of samples)results.push(await probe(raw,item.provider));
     const previous=oldRows.find(r=>r.platform===item.platform&&r.provider===item.provider);
     let failures=previous?.failures??0,cooldown=previous?.cooldown_until??0,lastSuccess=previous?.last_success_at??0;
     let evidence='sample_needs_review';
     if(curated&&results.some(r=>r.kind==='success')){failures=0;cooldown=0;lastSuccess=stamp;evidence='content_metadata';}
     else if(curated&&results.length>=2&&results.every(r=>r.kind==='failure')) {
       const control=Object.keys(cfg.options).find(k=>k!==item.provider&&!Object.hasOwn(cfg.noauth_embed??{},k));
-      const controls=[];if(control)for(const raw of samples)controls.push(await probeURL(applyProvider(raw,item.platform,control),net));
+      const controls=[];if(control)for(const raw of samples)controls.push(await probe(raw,control));
       if(controls.length===samples.length&&controls.every(r=>r.kind==='success')) {
         failures=(previous?.checked_at>stamp-48*3600?failures:0)+1;evidence='confirmed_sample_failure';
         if(failures>=FAILURE_THRESHOLD)cooldown=stamp+COOLDOWN_SECONDS;

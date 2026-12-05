@@ -16,7 +16,7 @@ def test_provider_catalogue_has_current_supported_domains():
     assert p['threads']['options']['fix']=='fixthreads.seria.moe'
     assert p['pinterest']['options']['ez']=='pinterestez.com'
     assert 'linkedin' not in p
-    assert not {'ez', 'kkclip', 'kk', 'ee', 'revived'} & p['instagram']['options'].keys()
+    assert not {'ez', 'kkclip', 'kk', 'ee', 'revived', 'vx'} & p['instagram']['options'].keys()
 
 def test_error_card_and_login_are_not_healthy_embeds():
     assert not checker.has_usable_embed('<meta property="og:title" content="Log in or sign up"><meta property="og:image" content="logo.png">')
@@ -29,6 +29,22 @@ def test_error_card_and_login_are_not_healthy_embeds():
 def test_text_only_posts_and_direct_media_are_valid_embeds():
     assert checker.has_usable_embed('<meta property="og:title" content="jack"><meta property="og:description" content="just setting up my twttr">')
     assert checker.has_usable_embed('', 'video/mp4')
+
+
+def test_video_checks_use_the_requested_public_reel_and_skip_thumbnail_only_cards():
+    reel = "https://instagram.com/author/reels/DgKDChjK7IP/?img_index=2&igsh=secret"
+    jobs = list(checker.build_check_urls("instagram", reel))
+    assert any(job[3] == "https://fxinstagram.com/author/reels/DgKDChjK7IP/?img_index=2" for job in jobs)
+    assert all(checker.expects_video(job[0], job[3]) for job in jobs)
+    assert not checker.has_usable_embed('', 'image/jpeg', require_video=True)
+    assert not checker.has_usable_embed(
+        '<meta property="og:title" content="Reel"><meta property="og:image" content="thumb.jpg">',
+        require_video=True,
+    )
+    assert checker.has_usable_embed(
+        '<meta property="og:video:secure_url" content="https://cdn.example/clip.mp4">',
+        require_video=True,
+    )
 
 
 def test_instagram_dlrf_share_token_removed_from_original_and_provider_links():
@@ -59,7 +75,7 @@ def test_gist_review_additions_keep_native_youtube_and_verified_bluesky_options(
 
 def test_kyrela_instagram_candidates_and_username_paths():
     from bot import clean_url, apply_provider, INSTAGRAM_CONTENT_RE
-    for key, host in [("to", "toinstagram.com"), ("embeds", "ig.embeds.now"), ("vx", "fxig.seria.moe"), ("ins", "ins.so")]:
+    for key, host in [("to", "toinstagram.com"), ("embeds", "ig.embeds.now"), ("fx", "fxinstagram.com"), ("ins", "ins.so")]:
         assert providers.PROVIDERS["instagram"]["options"][key] == host
         raw = "https://instagram.com/author/reel/abc/?new_token=secret&img_index=2"
         assert clean_url(raw) == "https://instagram.com/author/reel/abc/?img_index=2"

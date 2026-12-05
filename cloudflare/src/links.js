@@ -21,6 +21,7 @@ export function trim(raw) {
 }
 export function urls(text) { return [...text.matchAll(/https?:\/\/[^\s<>]+/gi)].map(m => trim(m[0])[0]); }
 const hostOf = url => url.hostname.toLowerCase().replace(/^www\./, '');
+const retiredHost = (host, config) => Object.values(config?.retired_options ?? {}).includes(host);
 export function platformFor(url) {
   const host = hostOf(url);
   if (fixerHosts.has(host)) return null;
@@ -32,7 +33,8 @@ export function platformFor(url) {
 export function stripTracking(raw, platform=null) {
   const url = new URL(raw);
   platform ??= Object.entries(PROVIDERS).find(([,p]) =>
-    p.domains.some(d => hostOf(url)===d||hostOf(url).endsWith('.'+d)) || Object.values(p.options).includes(hostOf(url)))?.[0];
+    p.domains.some(d => hostOf(url)===d||hostOf(url).endsWith('.'+d)) ||
+    Object.values(p.options).includes(hostOf(url)) || retiredHost(hostOf(url),p))?.[0];
   const host=hostOf(url),config=PROVIDERS[platform];
   const hostKeys=[...extraTracking].filter(([domain])=>host===domain||host.endsWith('.'+domain)||
     config?.domains.some(d=>d===domain||d.endsWith('.'+domain))).flatMap(([,keys])=>keys);
@@ -82,7 +84,7 @@ export function fixedFor(raw, platform, key) {
 // Recognize pasted embed-proxy links, while leaving deliberate browser
 // frontends (e.g. XCancel/Redlib) alone.
 export const rewritePlatform=u=>platformFor(u)??Object.entries(PROVIDERS).find(([,p])=>
-  Object.entries(p.options).some(([key,host])=>hostOf(u)===host&&!Object.hasOwn(p.noauth_embed??{},key)))?.[0]??null;
+  retiredHost(hostOf(u),p)||Object.entries(p.options).some(([key,host])=>hostOf(u)===host&&!Object.hasOwn(p.noauth_embed??{},key)))?.[0]??null;
 // Telegram can provide a URL entity whose visible text omits the scheme.
 export function normalizeEntityUrl(raw) {
   if (/^[a-z0-9.-]+(?:[/?#]|$)/i.test(raw) && !/\s/.test(raw)) {
