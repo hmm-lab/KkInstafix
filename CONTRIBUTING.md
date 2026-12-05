@@ -2,6 +2,8 @@
 
 Thank you for considering contributing to KkInstafix! This document outlines the process for contributing to this project.
 
+Follow the [maintenance principles](AGENTS.md) when proposing or reviewing changes.
+
 ## Development Setup
 
 1. Fork the repository
