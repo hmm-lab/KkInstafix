@@ -1,0 +1,123 @@
+name: Release Cloudflare Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Release comparison base commit SHA
+        required: true
+        type: string
+      promote:
+        description: Deploy to production after staging verification
+        default: false
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: kkinstafix-release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/tests.yml
+    with:
+      base_sha: ${{ inputs.base_sha }}
+  production-controls:
+    if: inputs.promote && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check main protection and the production deployment policy
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY"
+          gh api "$endpoint/branches/main" | jq -e '
+            .protected and (
+              [.protection.required_status_checks.contexts[]?,
+               .protection.required_status_checks.checks[]?.context]
+              | contains(["cloudflare", "pytest (3.11)", "pytest (3.12)"])
+            )'
+          gh api "$endpoint/environments/production" | jq -e '
+            .deployment_branch_policy.custom_branch_policies and
+            any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length) > 0)'
+          gh api "$endpoint/environments/production/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"'
+  staging:
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker-${{ github.sha }}
+          path: cloudflare/dist
+      - name: Verify the tested bundle
+        working-directory: cloudflare/dist
+        run: sha256sum --check --strict worker.sha256
+      - name: Rehearse Telegram delivery, restore, scheduled work and rollback
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          KKINSTAFIX_ADMIN_KEY: ${{ secrets.KKINSTAFIX_ADMIN_KEY }}
+          KKINSTAFIX_LEGACY_ADMIN_KEY: ${{ secrets.KKINSTAFIX_LEGACY_ADMIN_KEY }}
+          KKINSTAFIX_STAGING_CONFIG: ${{ vars.KKINSTAFIX_STAGING_CONFIG }}
+        run: |
+          python tools/release_cloudflare.py --target staging --artifact staging-rollback.json \
+            --staging-drill-timeout 4500
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: staging-rollback-${{ github.sha }}
+          path: staging-rollback.json
+          if-no-files-found: ignore
+          retention-days: 7
+  production:
+    if: inputs.promote && github.ref == 'refs/heads/main'
+    needs: [staging, production-controls]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker-${{ github.sha }}
+          path: cloudflare/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-rollback-${{ github.sha }}
+          path: staging-proof
+      - name: Verify staging evidence for this exact bundle
+        run: |
+          (cd cloudflare/dist && sha256sum --check --strict worker.sha256)
+          bundle_sha256=$(sha256sum cloudflare/dist/worker.js | cut -d ' ' -f 1)
+          jq -e --arg sha "$GITHUB_SHA" --arg digest "$bundle_sha256" '
+            .verification.build == $sha and .verification.bundle_sha256 == $digest and
+            (.verification.staging_checks.restore | type == "number") and
+            (.verification.staging_checks.cron | type == "number") and
+            .verification.staging_rollback.versions == .previous.versions and
+            (.verification.staging_rollback.id | type == "string") and
+            .verification.staging_rollback.id != .candidate.id
+          ' staging-proof/staging-rollback.json
+      - name: Deploy the staging-tested bundle and verify Telegram delivery
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          KKINSTAFIX_ADMIN_KEY: ${{ secrets.KKINSTAFIX_ADMIN_KEY }}
+          KKINSTAFIX_LEGACY_ADMIN_KEY: ${{ secrets.KKINSTAFIX_LEGACY_ADMIN_KEY }}
+        run: python tools/release_cloudflare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rollback-${{ github.sha }}
+          path: release-rollback.json
+          if-no-files-found: ignore
+          retention-days: 7
