@@ -101,3 +101,21 @@ def test_furtrack_verified_photo_paths_and_profiles():
     assert get_platform("www.furtrack.com", "/p/826598") == "furtrack"
     assert get_platform("furtrack.com", "/user/Aero") is None
     assert apply_provider("https://furtrack.com/p/826598?utm_source=secret", "furtrack", "fix") == "https://furtrack.owo.lgbt/p/826598"
+
+
+def test_tiktok_click_opens_the_proxy_with_a_separate_preview():
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+    from bot import build_fixed_for_key, fix_url, clean_url
+
+    raw = "https://www.tiktok.com/@u/video/123?_t=secret"
+    browser = "https://tiktokez.com/@u/video/123"
+    preview = "https://tnktok.com/@u/video/123"
+    assert build_fixed_for_key(raw, "tiktok", "tnk") == (browser, preview)
+    assert clean_url(raw) == "https://www.tiktok.com/@u/video/123"
+    with patch("bot.is_platform_disabled", return_value=False), patch("bot.get_choice", return_value="tnk"):
+        assert asyncio.run(fix_url(raw, 1, {"provider_fallback": 0})) == (browser, "tiktok", raw, preview)
+        short = "https://vm.tiktok.com/code/?_t=secret"
+        with patch("bot.expand_short_url", AsyncMock(return_value=short)):
+            result = asyncio.run(fix_url(short, 1, {"provider_fallback": 0}))
+        assert result[0] == result[3] == "https://vm.tiktokez.com/code/"

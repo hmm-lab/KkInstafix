@@ -21,7 +21,7 @@
     "name": "tiktok content path",
     "platform": "tiktok",
     "input": "https://tiktok.com/@mxmtoon/video/7354154112285527339?utm_new=secret&gclid=secret&si=secret",
-    "expected": "https://tiktok.com/@mxmtoon/video/7354154112285527339"
+    "expected": "https://tiktokez.com/@mxmtoon/video/7354154112285527339"
   },
   {
     "name": "reddit content path",

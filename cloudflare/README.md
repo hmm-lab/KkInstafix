@@ -53,6 +53,16 @@ Use Retry or `/repair` on an existing preview to switch providers. `/refresh`
 switches stored posts with the retired VX provider to the current default.
 See the [December provider checks](PROVIDER_REVIEW.md#provider-refresh--5-december-2026).
 
+## TikTok click-through links
+
+TikTok links in reposts and inline shares open on `tiktokez.com`, which serves
+public posts through EmbedEZ. Changing the Telegram preview provider keeps
+the same clickable link. The bot tries to expand short links first. If
+expansion fails it uses the equivalent TikTokEZ share route. Retry or `/refresh`
+also updates the clickable link on an older repost when it edits that message.
+`/clean` follows its tracking-only policy. See the
+[browser checks](PROVIDER_REVIEW.md#tiktok-browser-click-through).
+
 ## Fixes in 2.4.1
 
 Supported links marked as Telegram URL entities can be pasted without `https://`.

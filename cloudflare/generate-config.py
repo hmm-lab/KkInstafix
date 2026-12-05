@@ -40,7 +40,9 @@ def config():
         options = provider['options']
         aliases = provider.get('noauth_embed', {})
         retired = provider.get('retired_options', {})
+        browser = provider.get('browser_provider')
         if (provider['default'] not in options or retired.keys() & options.keys()
+                or (browser is not None and browser not in options)
                 or set(retired.values()) & set(options.values()) or any(
                 alias not in options or backend not in options or backend in aliases
                 for alias, backend in aliases.items())):

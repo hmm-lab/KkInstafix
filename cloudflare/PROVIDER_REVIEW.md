@@ -278,3 +278,18 @@ provider check still allows at most one redirect and reads at most 8 KiB of
 metadata. The catalogue changes require no D1 migration or additional request
 on normal link shares. These checks verify provider responses. Telegram playback
 needs a staging chat check.
+
+## TikTok browser click-through
+
+Browser requests for `@mxmtoon/video/7354154112285527339` and
+`@legendaryjay_/video/7340835370520759595` redirected from `tiktokez.com` to
+the corresponding EmbedEZ pages. A ranged request for the mxmtoon clip
+returned HTTP 206 `video/mp4` bytes from `proxy.embedez.com`. Browser
+requests to `tnktok.com`, its direct subdomain and `fixtiktok.com`
+redirected the same samples to `www.tiktok.com`.
+
+`vm.tiktokez.com` and `vt.tiktokez.com` route unresolved short tokens to
+EmbedEZ with the matching TikTok share URL. Canonical links use
+`tiktokez.com`. The Telegram preview provider is selected independently.
+These checks ran outside India. No network requests or database writes
+were added to the repost path.

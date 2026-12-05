@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Open TikTok shares through TikTokEZ while keeping the Telegram preview provider configurable. Route short links through TikTokEZ when they cannot be expanded.
 - Use Embeds.now as the default Instagram preview. Replace the unavailable VX mirror with FxInstagram (`fx`) and retire the Eeinstagram and InstaFix Revived options. Old domains remain usable as pasted links. Retry and refresh can recover previously shared posts.
 - Skip Instagram provider error cards during `/repair` and scheduled checks even when the provider returns HTTP 200.
 

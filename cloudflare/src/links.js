@@ -22,6 +22,7 @@ export function trim(raw) {
 export function urls(text) { return [...text.matchAll(/https?:\/\/[^\s<>]+/gi)].map(m => trim(m[0])[0]); }
 const hostOf = url => url.hostname.toLowerCase().replace(/^www\./, '');
 const retiredHost = (host, config) => Object.values(config?.retired_options ?? {}).includes(host);
+const browserShortHost = (host, config) => Object.values(config?.browser_short_hosts ?? {}).includes(host);
 export function platformFor(url) {
   const host = hostOf(url);
   if (fixerHosts.has(host)) return null;
@@ -34,7 +35,7 @@ export function stripTracking(raw, platform=null) {
   const url = new URL(raw);
   platform ??= Object.entries(PROVIDERS).find(([,p]) =>
     p.domains.some(d => hostOf(url)===d||hostOf(url).endsWith('.'+d)) ||
-    Object.values(p.options).includes(hostOf(url)) || retiredHost(hostOf(url),p))?.[0];
+    Object.values(p.options).includes(hostOf(url)) || retiredHost(hostOf(url),p) || browserShortHost(hostOf(url),p))?.[0];
   const host=hostOf(url),config=PROVIDERS[platform];
   const hostKeys=[...extraTracking].filter(([domain])=>host===domain||host.endsWith('.'+domain)||
     config?.domains.some(d=>d===domain||d.endsWith('.'+domain))).flatMap(([,keys])=>keys);
@@ -55,6 +56,15 @@ export function applyProvider(raw, platform, key) {
   if (!p?.options[key]) return raw;
   const u = new URL(raw); u.hostname = p.options[key]; u.port = ''; u.username = ''; u.password = '';
   return stripTracking(u.href, platform);
+}
+export function browserDestination(raw, platform) {
+  const config = PROVIDERS[platform];
+  if (!config?.browser_provider) return stripTracking(raw, platform);
+  const url = new URL(raw), host = hostOf(url);
+  url.hostname = browserShortHost(host, config) ? host :
+    config.browser_short_hosts?.[host] ?? config.options[config.browser_provider];
+  url.protocol = 'https:'; url.port = ''; url.username = ''; url.password = '';
+  return stripTracking(url.href, platform);
 }
 export function fixedFor(raw, platform, key) {
   const previewKey=PROVIDERS[platform]?.noauth_embed?.[key]??key;
@@ -79,12 +89,14 @@ export function fixedFor(raw, platform, key) {
   const official=new URL(raw),host=hostOf(official);
   if(!config.domains.some(d=>host===d||host.endsWith('.'+d)))official.hostname=config.domains[0];
   official.protocol='https:';official.port='';official.username='';official.password='';
-  return {url:stripTracking(official.href,platform),preview:applyProvider(official.href,platform,previewKey)};
+  return {url:browserDestination(config.browser_provider?raw:official.href,platform),
+    preview:applyProvider(official.href,platform,previewKey)};
 }
 // Recognize pasted embed-proxy links, while leaving deliberate browser
 // frontends (e.g. XCancel/Redlib) alone.
 export const rewritePlatform=u=>platformFor(u)??Object.entries(PROVIDERS).find(([,p])=>
-  retiredHost(hostOf(u),p)||Object.entries(p.options).some(([key,host])=>hostOf(u)===host&&!Object.hasOwn(p.noauth_embed??{},key)))?.[0]??null;
+  retiredHost(hostOf(u),p)||browserShortHost(hostOf(u),p)||
+  Object.entries(p.options).some(([key,host])=>hostOf(u)===host&&!Object.hasOwn(p.noauth_embed??{},key)))?.[0]??null;
 // Telegram can provide a URL entity whose visible text omits the scheme.
 export function normalizeEntityUrl(raw) {
   if (/^[a-z0-9.-]+(?:[/?#]|$)/i.test(raw) && !/\s/.test(raw)) {
@@ -105,7 +117,8 @@ export function duplicateDestination(link) {
   const url = new URL(target);
   if (config) {
     const host = hostOf(url);
-    url.hostname = link.platform === 'twitter' && ['x.com', 'twitter.com'].includes(host) ? 'x.com' : host;
+    if(config.browser_provider)url.hostname = config.domains[0];
+    else url.hostname = link.platform === 'twitter' && ['x.com', 'twitter.com'].includes(host) ? 'x.com' : host;
   }
   return url.href;
 }
@@ -170,6 +183,13 @@ export async function fixLink(raw, settings={}, choices={}, overrides={}, net=fe
   if (platform==='instagram' && !instagramContentPath.test(new URL(expanded).pathname) && !/^\/(s|share)\//i.test(new URL(expanded).pathname)) return {url:stripTracking(expanded,platform)+tail,preview:stripTracking(expanded,platform),raw:trimmed};
   if(platform==='furtrack'&&!/^\/p\/\d+\/?$/.test(new URL(expanded).pathname))return {url:stripTracking(expanded,platform)+tail,preview:stripTracking(expanded,platform),raw:trimmed};
   const p = PROVIDERS[platform], preferred = p.options[choices[platform]]?choices[platform]:p.default;
+  if (p.browser_short_hosts) {
+    const url = new URL(expanded), host = hostOf(url);
+    if (Object.hasOwn(p.browser_short_hosts,host)||browserShortHost(host,p)||/^\/t\//i.test(url.pathname)) {
+      const destination = browserDestination(expanded,platform);
+      return {url:destination+tail,preview:destination,raw:trimmed};
+    }
+  }
   const preferredPreview=p.noauth_embed?.[preferred]??preferred;
   const previewKey=settings.provider_fallback===0?preferredPreview:pickHealthy(platform,preferredPreview,health[platform]);
   const preserveBrowser=Object.hasOwn(p.noauth_embed??{},preferred);
@@ -177,7 +197,13 @@ export async function fixLink(raw, settings={}, choices={}, overrides={}, net=fe
   // Post immediately with the selected provider. HTTP 403/404 on a single post
   // is not proof of provider failure; the button lets users choose an alternative.
   const fixed = fixedFor(expanded,platform,selected);
-  if(previewKey==='original')fixed.preview=fixedFor(expanded,platform,preferredPreview).url;
+  if(previewKey==='original'){
+    if(p.browser_provider){
+      const original = new URL(fixed.url);
+      original.hostname = p.domains[0];
+      fixed.preview = original.href;
+    }else fixed.preview=fixedFor(expanded,platform,preferredPreview).url;
+  }
   else if(preserveBrowser&&previewKey!==preferredPreview)fixed.preview=applyProvider(expanded,platform,previewKey);
   return {...fixed,url:fixed.url+tail,platform,key:selected,previewKey,raw:trimmed};
 }

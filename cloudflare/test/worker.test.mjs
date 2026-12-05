@@ -91,7 +91,28 @@ test('YouTube timestamps and functional generic parameters survive cleaning',()=
 test('provider matching refuses lookalike domains',()=>assert.equal(platformFor(new URL('https://twitter.com.evil.example/u')),null));
 test('share links expand under bounded redirects',async()=>{
   const calls=[];const r=await fixLink('https://vm.tiktok.com/abc',{}, {}, {},async url=>{calls.push(url);return new Response(null,{status:302,headers:{location:'https://www.tiktok.com/@u/video/1'}});});
-  assert.equal(r.url,'https://www.tiktok.com/@u/video/1');assert.equal(r.preview,'https://tnktok.com/@u/video/1');assert.equal(calls.length,1);
+  assert.equal(r.url,'https://tiktokez.com/@u/video/1');assert.equal(r.preview,'https://tnktok.com/@u/video/1');assert.equal(calls.length,1);
+});
+test('TikTok short links get an equivalent proxy when expansion fails',async()=>{
+  const blocked=async()=>new Response(null,{status:403});
+  for(const [input,target] of [
+    ['https://vm.tiktok.com/abc/?_t=secret','https://vm.tiktokez.com/abc/'],
+    ['https://vt.tiktok.com/abc/','https://vt.tiktokez.com/abc/'],
+    ['https://www.tiktok.com/t/abc/','https://tiktokez.com/t/abc/'],
+    ['https://vm.tiktokez.com/abc/?_t=secret','https://vm.tiktokez.com/abc/'],
+  ]) {
+    const result=await fixLink(input,{},{},{},blocked);
+    assert.equal(result.url,target);
+    assert.equal(result.preview,target);
+  }
+});
+test('TikTok click-through is independent of preview health, while /clean keeps the input host',async()=>{
+  const input='https://www.tiktok.com/@u/video/123?_t=secret';
+  const stamp=Math.floor(Date.now()/1000);
+  const health={tiktok:Object.fromEntries(Object.keys(PROVIDERS.tiktok.options).map(key=>[key,{checked_at:stamp,cooldown_until:stamp+600}]))};
+  assert.equal((await fixLink(input,{},{},{},fetch,false,health)).url,'https://tiktokez.com/@u/video/123');
+  assert.equal((await fixLink(input,{},{},{},fetch,true)).url,'https://www.tiktok.com/@u/video/123');
+  assert.equal((await fixLink(input,{},{},{tiktok:0})).url,input);
 });
 test('HTTP 403 on a provider does not prematurely declare a link failed',async()=>{
   let count=0;const r=await fixLink('https://twitter.com/u/status/1',{}, {}, {},async()=>{count++;return new Response(null,{status:403});});
@@ -688,8 +709,8 @@ for(const [platform,config] of Object.entries(PROVIDERS))for(const key of Object
   for(const target of [link.url,link.preview]) {
     assert.ok(!target.includes('secret'));assert.ok(!/gclid|utm_future|[?&]si=/.test(target));
   }
-  if(!Object.hasOwn(config.noauth_embed??{},key))assert.equal(new URL(link.url).hostname,config.domains[0]);
-  else assert.equal(new URL(link.url).hostname,config.options[key]);
+  const browserKey=Object.hasOwn(config.noauth_embed??{},key)?key:config.browser_provider;
+  assert.equal(new URL(link.url).hostname,browserKey?config.options[browserKey]:config.domains[0]);
   if(platform!=='instagram')assert.equal(new URL(link.url).searchParams.get('keep'),'needed');
   const formatted=formatRepost({text:raw,plainText:result.text,links:result.links,label:'Alice <3 & Bob'});
   assert.match(formatted.html,/^<i>Shared by <a href=/);
@@ -718,12 +739,12 @@ test('platform-specific host rules also clean provider URLs',async()=>{
 for(const [i,raw,expectedHost] of [
   [0,'https://youtube.com/shorts/RuntimeYoutube?si=secret&utm_new=secret','www.youtube.com'],
   [1,'https://x.com/a/status/RuntimeTwitter?gclid=secret&utm_new=secret','x.com'],
-  [2,'https://tiktok.com/@a/video/RuntimeTiktok?gclid=secret&utm_new=secret','tiktok.com'],
+  [2,'https://tiktok.com/@a/video/123?gclid=secret&utm_new=secret','tiktokez.com'],
   [3,'https://reddit.com/r/a/comments/RuntimeReddit?rdt=secret&utm_new=secret','reddit.com'],
   [4,'https://facebook.com/reel/RuntimeFacebook?mibextid=secret&comment_id=10&reply_comment_id=20','facebook.com'],
   [5,'https://bsky.app/profile/a/post/RuntimeBluesky?utm_new=secret','bsky.app'],
 ]) {
-  test('runtime shared presentation and official sanitized target: '+expectedHost,async()=>{
+  test('runtime shared presentation and sanitized target: '+expectedHost,async()=>{
     calls.length=0;await update(message(raw,5,-5900-i));
     const sent=calls.find(c=>c.method==='sendMessage');assert.ok(sent);
     assert.match(sent.data.text,/^<i>Shared by <a href=/);
@@ -1323,6 +1344,32 @@ test('same-provider /refresh changes only preview URL and preserves original des
   const edit=calls.find(c=>c.method==='editMessageText');assert.ok(edit);assert.ok(new URL(edit.data.link_preview_options.url).searchParams.has('_kk_refresh'));assert.ok(!edit.data.text.includes('_kk_refresh'));
   const after=JSON.parse((await new Store(db).post(chat,sent.botId)).state_json);assert.equal(after.links[0].previewKey,before.links[0].previewKey);assert.equal(after.links[0].url,before.links[0].url);assert.deepEqual(after.original,before.original);
   assert.match(calls.at(-1).data.text,/refresh requested/);
+});
+test('TikTok inline results and older posts keep the proxy click target when preview providers change',async()=>{
+  const chat=-7422, raw='https://www.tiktok.com/@u/video/123?_t=secret';
+  const target='https://tiktokez.com/@u/video/123';
+  const sent=await createPost(raw,chat), store=new Store(db);
+  const row=await store.post(chat,sent.botId), post=JSON.parse(row.state_json);
+  post.links[0].url='https://www.tiktok.com/@u/video/123';
+  await store.savePost(chat,row.bot_msg_id,row.source_msg_id,row.user_id,post,row.ts);
+  calls.length=0;
+  await update(message('/refresh',5,chat,{reply_to_message:{message_id:sent.botId}}));
+  const edited=calls.find(c=>c.method==='editMessageText').data;
+  assert.ok(edited.text.includes(target));
+  assert.equal(new URL(edited.link_preview_options.url).hostname,'tnktok.com');
+  const saved=JSON.parse((await store.post(chat,sent.botId)).state_json);
+  assert.equal(saved.links[0].url,target);
+  assert.deepEqual(saved.original,post.original);
+  calls.length=0;
+  await click(sent,chat,edited.reply_markup.inline_keyboard[0][0].callback_data);
+  const retried=calls.find(c=>c.method==='editMessageText').data;
+  assert.ok(retried.text.includes(target));
+  assert.equal(new URL(retried.link_preview_options.url).hostname,'tiktokez.com');
+  calls.length=0;
+  await update({update_id:++id,inline_query:{id:'tiktok-click-proxy',from:{id:5},query:raw}});
+  const results=calls.find(c=>c.method==='answerInlineQuery').data.results;
+  assert.ok(results.length>1);
+  assert.ok(results.every(r=>r.input_message_content.message_text===target));
 });
 test('/refresh moves a stored retired provider to the default and preserves undo',async()=>{
   const chat=-7421,sent=await createPost('https://instagram.com/reel/RefreshRetired/?img_index=2',chat),store=new Store(db);

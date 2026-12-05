@@ -1,7 +1,7 @@
 import {expectsVideo,probeURL} from './health.js';
 import {PROVIDERS} from './config.js';
 import {captureOriginal,entityHTML,hasProtectedLinks} from './formatting.js';
-import {fixedFor,processText,senderLabel,trim,stripTracking} from './links.js';
+import {browserDestination,fixedFor,processText,senderLabel,trim,stripTracking} from './links.js';
 import {formatRepost,messageSource,messageLinks,linkIdentity} from './messages.js';
 import {eligibleAlternatives,quarantined} from './provider-policy.js';
 import {hash} from './security.js';
@@ -75,7 +75,7 @@ export function sanitisePost(post) {
   let changed=false;
   for(const link of post.links) {
     const oldKey=link.platform?link.platform+':'+linkIdentity(link.url,link.platform,false):null;
-    const url=stripTracking(link.url,link.platform),preview=link.preview?stripTracking(link.preview,link.platform):link.preview;
+    const url=browserDestination(link.url,link.platform),preview=link.preview?stripTracking(link.preview,link.platform):link.preview;
     changed ||= url!==link.url||preview!==link.preview;
     link.url=url;link.preview=preview;
     if(oldKey&&oldKey!==identity(link)) {
