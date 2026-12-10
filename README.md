@@ -81,7 +81,7 @@ The shared catalogue and current evidence are documented in [the provider review
 - `/status` or `/config` — show current chat settings (human-readable).
 - `/stats` — show per-chat rewrite counts and top senders.
 - `/undo` — Cloudflare restores the original text and formatting, or a supported single attachment with its caption, for new rewrites (7-day retention). Older records and the legacy Python bot provide the original URL.
-- `/repair` — Cloudflare: reply to a fixed post to check up to three alternative providers. Instagram reels and TikTok video links require video metadata or a direct video response. The cooldown is 30 seconds per user in each chat.
+- `/repair` — Cloudflare: reply to a fixed post to check up to three alternative providers. Instagram reels, Facebook videos and TikTok videos require video metadata or a direct video response. The cooldown is 30 seconds per user in each chat.
 - `/music <url>` — Cloudflare: share a track or album through Songlink/Albumlink, also available as an inline choice; no music API calls.
 - `/appearance` — Cloudflare: `/appearance attribution off|on`, `/appearance preview compact|large`, or `/appearance reset`. Private chat sets your defaults; group commands override only your posts there.
 - `/refresh` — Cloudflare: reply to a fixed post to request another preview from its provider. A retired provider switches to the current default.
@@ -148,9 +148,17 @@ Type `@KkInstaFixBot <link>` in any chat to get a fixed link result without addi
 
 ## Provider Reliability & Troubleshooting
 
+### Instagram and Facebook alternatives
+
+| Platform | Additional `/setprovider` keys | Preview providers |
+| --- | --- | --- |
+| Instagram | `mbed`, `igfix` | mBedFX, Instagramfix |
+| Facebook | `cot`, `embeds`, `mbed` | Facecot, FB Embeds.now, mBedFX |
+
+The Cloudflare bot keeps the cleaned Instagram or Facebook link clickable. Use Retry or `/repair` on an existing preview, or `/setprovider` to choose a provider for new posts. [December provider checks](cloudflare/PROVIDER_REVIEW.md#instagram-and-facebook-provider-expansion)
+
 ### Reliability Indicators
-While all listed providers are tested regularly, some have demonstrated particularly strong reliability:
-- **Most Reliable**: `embeds` (Instagram), `vx` (Twitter/X), `tnk` (TikTok), `vx` (Reddit), `ez` (Facebook)
+
 - **Privacy-Focused (🌐)**: `xcancel` (Twitter/X), `redlib` & `libredd` (Reddit), `proxitok` (TikTok)
 - **Regional Coverage**: Many services now include regional domains (e.g., `amazon.de`, `ebay.co.uk`) for better global performance
 

@@ -319,10 +319,10 @@ SAMPLE_URLS = {
     "instagram": "https://www.instagram.com/p/DBPVOg2TonD/",   # @natgeo post
     "twitter": "https://twitter.com/jack/status/20",           # the first-ever tweet
     "spotify": "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",  # Never Gonna Give You Up
+    "facebook": "https://www.facebook.com/reel/1134423309335584/",
     # Official accounts / channels (won't disappear).
     "tiktok": "https://www.tiktok.com/@nasa",
     "reddit": "https://www.reddit.com/r/announcements/",
-    "facebook": "https://www.facebook.com/NASA",
     "threads": "https://www.threads.net/@zuck",
     "bluesky": "https://bsky.app/profile/bsky.app",
     "tumblr": "https://www.tumblr.com/staff",
@@ -383,6 +383,21 @@ def is_duplicate_update(update_id: int) -> bool:
     return False
 
 
+def provider_key(host, path, config):
+    prefixes = config.get("path_prefixes", {})
+    return next((key for key, domain in config["options"].items()
+                 if host == domain and (key not in prefixes or path.startswith(prefixes[key] + "/"))), None)
+
+
+def provider_post_path(parsed, config):
+    prefixes = config.get("path_prefixes", {})
+    if not prefixes:
+        return parsed.path
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    prefix = prefixes.get(provider_key(host, parsed.path, config), "")
+    return parsed.path[len(prefix):]
+
+
 def strip_tracking(url: str, extra: Optional[Set[str]] = None) -> str:
     # Handle edge case: if there's no path/query/fragment, return original
     # (e.g., whitespace-only strings)
@@ -397,13 +412,13 @@ def strip_tracking(url: str, extra: Optional[Set[str]] = None) -> str:
     drop = _TRACKING_SET | set(GENERIC_TRACKING) | (extra or set())
     host = (parsed.hostname or "").lower().removeprefix("www.")
     config = next((cfg for cfg in PROVIDERS.values()
-                   if host in cfg["options"].values() or any(host == d or host.endswith("." + d) for d in cfg["domains"])), None)
+                   if provider_key(host, parsed.path, cfg) or any(host == d or host.endswith("." + d) for d in cfg["domains"])), None)
     for domain, keys in HOST_TRACKING_MAP.items():
         if host == domain or host.endswith("." + domain) or (config and any(d == domain or d.endswith("." + domain) for d in config["domains"])):
             drop.update(keys)
     instagram_content = (
         config is PROVIDERS["instagram"]
-        and re.match(INSTAGRAM_CONTENT_PATH, parsed.path, re.IGNORECASE)
+        and re.match(INSTAGRAM_CONTENT_PATH, provider_post_path(parsed, config), re.IGNORECASE)
     )
     kept = {
         k: v
@@ -484,8 +499,13 @@ def apply_provider(url: str, platform: str, provider_key: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return url
 
-    host = PROVIDERS[platform]["options"][provider_key]
-    fixed = urlunparse((parsed.scheme, host, parsed.path, parsed.params, parsed.query, parsed.fragment))
+    config = PROVIDERS[platform]
+    host = config["options"][provider_key]
+    prefix = config.get("path_prefixes", {}).get(provider_key, "")
+    path = provider_post_path(parsed, config)
+    if prefix:
+        path = prefix + (path or "/")
+    fixed = parsed._replace(netloc=host, path=path).geturl()
     return strip_tracking(fixed, extra=PLATFORM_TRACKING.get(platform))
 
 
@@ -514,7 +534,7 @@ def clean_url(url: str) -> str:
     if platform is None:
         host = (parsed.hostname or "").lower().removeprefix("www.")
         platform = next((name for name, config in PROVIDERS.items()
-                         if host in config["options"].values()), None)
+                         if provider_key(host, parsed.path, config)), None)
     if platform and platform in PROVIDERS:
         return strip_tracking(url, extra=PLATFORM_TRACKING.get(platform))
     return strip_generic_tracking(url)

@@ -24,6 +24,9 @@ def test_error_card_and_login_are_not_healthy_embeds():
     assert not checker.has_usable_embed('<meta property="og:title" content="fix instagram embeds"><meta property="og:description" content="Post not found">')
     assert not checker.has_usable_embed('<meta property="og:title" content="embeds.now"><meta property="og:description" content="Sorry, this link couldn’t be loaded.">')
     assert not checker.has_usable_embed('<meta property="og:title" content="embeds.now"><meta property="og:description" content="This doesn&#39;t exist anymore, is private, or isn&#39;t available in every region.">')
+    assert not checker.has_usable_embed('<meta property="og:title" content="Facebook post"><meta property="og:description" content="Open this public post on Facebook."><meta property="og:image" content="placeholder.png">')
+    assert not checker.has_usable_embed('<meta property="og:title" content="Instagramfix"><meta property="og:description" content="Sorry, this post couldn&#39;t be loaded.">')
+    assert not checker.has_usable_embed('<meta property="og:title" content="Couldn’t load this Facebook post"><meta property="og:image" content="placeholder.png">')
     assert not checker.has_usable_embed('<html>og: error string only</html>')
 
 def test_text_only_posts_and_direct_media_are_valid_embeds():
@@ -53,6 +56,29 @@ def test_instagram_dlrf_share_token_removed_from_original_and_provider_links():
         raw = f"https://{host}/reel/example/?dlrf=secret&psln=secret&img_index=2"
         assert clean_url(raw) == f"https://{host}/reel/example/?img_index=2"
     assert apply_provider("https://instagram.com/reel/example/?dlrf=secret", "instagram", "embeds") == "https://ig.embeds.now/reel/example/"
+
+
+def test_mbedfx_routes_preserve_functional_parameters_and_do_not_repeat_prefixes():
+    from bot import apply_provider, clean_url
+
+    instagram = "https://mbedfx.app/ig/reel/abc/?img_index=2#frame"
+    facebook = "https://mbedfx.app/fb/watch/?v=123#frame"
+    assert apply_provider("https://instagram.com/reel/abc/?img_index=2#frame", "instagram", "mbed") == instagram
+    assert apply_provider("https://facebook.com/watch/?v=123#frame", "facebook", "mbed") == facebook
+    assert clean_url(instagram.replace("#frame", "&new_token=secret#frame")) == instagram
+    assert clean_url(facebook.replace("#frame", "&fbclid=secret#frame")) == facebook
+    assert apply_provider(instagram, "instagram", "mbed") == instagram
+    assert apply_provider(facebook, "facebook", "embeds") == "https://fb.embeds.now/watch/?v=123#frame"
+    assert clean_url("https://mbedfx.app/reel/abc/?new_token=needed") == "https://mbedfx.app/reel/abc/?new_token=needed"
+
+
+def test_facebook_checker_uses_all_four_providers_and_recognises_video_links():
+    for path in ("/reel/123/", "/share/r/abc/", "/share/v/abc/", "/watch/?v=123", "/nasa/videos/123/"):
+        jobs = list(checker.build_check_urls("facebook", "https://facebook.com" + path))
+        assert {job[2] for job in jobs} == {"facebed.seria.moe", "facecot.com", "fb.embeds.now", "mbedfx.app"}
+        assert all(checker.expects_video(job[0], job[3]) for job in jobs)
+    assert not checker.expects_video("facebook", "https://mbedfx.app/fb/watch/")
+    assert not checker.expects_video("facebook", "https://mbedfx.app/fb/photo/?fbid=123")
 
 
 def test_instagram_dynamic_tokens_removed_but_functional_queries_kept():

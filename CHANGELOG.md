@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added mBedFX and Instagramfix for Instagram, plus Facecot, FB Embeds.now and mBedFX for Facebook.
 - Check a specific public post across its platform’s providers with `tools/check_providers.py --platform … --url …`.
 
 ### Changed
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Require video evidence when repairing Facebook video links and reject generic missing-post cards from the new providers.
 - Require video evidence when repairing reels and TikTok videos. Recognise verified Zzinstagram, EmbedEZ and KKTikTok redirects within the existing probe budget, and reject more HTTP 200 error cards.
 - Use a public X photo post that currently returns cards from both control backends.
 - Check Cloudflare bindings and the D1 migration plan before uploading. Apply migrations only after the strict upload succeeds.

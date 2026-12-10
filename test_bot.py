@@ -920,8 +920,9 @@ def test_check_providers_tool_builds_url_for_every_host():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     built = list(mod.build_check_urls())
-    # one entry per provider host, each a valid http(s) URL pointing at the host
-    assert len(built) == len(bot.FIXER_HOSTS)
+    # A hostname can offer different routes for multiple platforms.
+    assert len(built) == sum(len(config["options"]) for config in bot.PROVIDERS.values())
+    assert {job[2] for job in built} == bot.FIXER_HOSTS
     for platform, key, host, url, is_default in built:
         assert url.startswith("http")
         assert host in url

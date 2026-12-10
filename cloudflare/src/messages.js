@@ -1,5 +1,6 @@
 import {rewriteEntities,entityHTML,hasProtectedLinks} from './formatting.js';
-import {trim,stripTracking,normalizeEntityUrl,escapeHTML as h} from './links.js';
+import {PROVIDERS} from './config.js';
+import {trim,stripTracking,normalizeEntityUrl,providerKey,providerPostPath,escapeHTML as h} from './links.js';
 
 // Telegram entity offsets use UTF-16 units, just like JavaScript string slices.
 export function messageLinks(text,entities=[]) {
@@ -41,14 +42,14 @@ export function providerMatches(raw,config) {
   try {
     const u=new URL(raw),host=u.hostname.toLowerCase().replace(/^www\./,'');
     return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password&&
-      (Object.values(config.options).includes(host)||Object.values(config.retired_options??{}).includes(host)||
+      (!!providerKey(u,config)||Object.values(config.retired_options??{}).includes(host)||
         config.domains.some(d=>host===d||host.endsWith('.'+d)));
   } catch {return false;}
 }
 export function linkIdentity(raw,platform,clean=true) {
   const original=trim(raw)[0];
   const u=new URL(clean?stripTracking(original,platform):original);
-  return u.pathname+u.search+u.hash;
+  return providerPostPath(u,PROVIDERS[platform])+u.search+u.hash;
 }
 
 // One renderer for all providers, captions and multi-link posts.

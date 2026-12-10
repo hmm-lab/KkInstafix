@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
-import {fixLink,processText,stripTracking,platformFor} from '../src/links.js';
+import {applyProvider,fixLink,processText,stripTracking,platformFor} from '../src/links.js';
 import {PROVIDERS} from '../src/config.js';
 import {InvocationBudget,BudgetedDB,BudgetError,FREE_BUDGET} from '../src/budget.js';
 import {JsonCache} from '../src/cache.js';
@@ -14,7 +14,7 @@ import {entityHTML,rewriteEntities,captureOriginal} from '../src/formatting.js';
 import {runHealthChecks,probeURL,usableMetadata,probePlan,CONTENT_SAMPLES,OBSERVATION_SAMPLES} from '../src/health.js';
 import {pickHealthy,quarantined} from '../src/provider-policy.js';
 import {diagnosticURL} from '../src/diagnostics.js';
-import {messageSource,formatRepost} from '../src/messages.js';
+import {linkIdentity,messageSource,formatRepost,providerMatches} from '../src/messages.js';
 import {musicLink} from '../src/music.js';
 import {postCallback} from '../src/posts.js';
 import {permissionStatus} from '../src/status.js';
@@ -233,12 +233,15 @@ test('diagnostics require the private admin key even after activation',async()=>
 for(const [platform,key,raw,expected] of [
   ['instagram','zz','https://instagram.com/reel/abc?psln=tracking','https://zzinstagram.com/reel/abc'],
   ['instagram','uu','https://instagram.com/p/abc','https://uuinstagram.com/p/abc'],
+  ['instagram','igfix','https://instagram.com/reel/123','https://instagramfix.com/reel/123'],
   ['twitter','ez','https://x.com/u/status/1','https://xeezz.com/u/status/1'],
   ['twitter','twittpr','https://x.com/u/status/1','https://twittpr.com/u/status/1'],
   ['tiktok','ez','https://tiktok.com/@u/video/1','https://tiktokez.com/@u/video/1'],
   ['tiktok','kk','https://tiktok.com/@u/video/1','https://kktiktok.com/@u/video/1'],
   ['tiktok','fix','https://tiktok.com/@u/video/1','https://fixtiktok.com/@u/video/1'],
   ['facebook','bed','https://facebook.com/reel/123','https://facebed.seria.moe/reel/123'],
+  ['facebook','cot','https://facebook.com/share/r/abc/','https://facecot.com/share/r/abc/'],
+  ['facebook','embeds','https://facebook.com/watch/?v=123','https://fb.embeds.now/watch/?v=123'],
   ['threads','fix','https://threads.net/@u/post/abc','https://fixthreads.seria.moe/@u/post/abc'],
   ['bilibili','ez','https://bilibili.com/video/BV1g4KKe3EoP','https://bilibiliez.com/video/BV1g4KKe3EoP'],
   ['pinterest','ez','https://pinterest.com/pin/123','https://pinterestez.com/pin/123'],
@@ -249,6 +252,30 @@ for(const [platform,key,raw,expected] of [
 test('removed provider selection safely falls back to working default',async()=>{
   assert.equal((await fixLink('https://instagram.com/reel/abc',{}, {instagram:'ez'})).preview,'https://ig.embeds.now/reel/abc');
   assert.equal((await fixLink('https://tiktok.com/@u/video/1',{}, {tiktok:'vx'})).preview,'https://tnktok.com/@u/video/1');
+});
+test('mBedFX routes the shared host by platform prefix and preserves official link identity',async()=>{
+  const choices={instagram:'mbed',facebook:'mbed'};
+  for(const [platform,prefix,path,query,tracking] of [
+    ['instagram','ig','/p/Carousel/','img_index=2','new_token=secret'],
+    ['facebook','fb','/watch/','v=123','fbclid=secret'],
+  ]) {
+    const official=`https://${platform}.com${path}?${query}#media`;
+    const preview=`https://mbedfx.app/${prefix}${path}?${query}#media`;
+    const pasted=preview.replace('#media',`&${tracking}#media`);
+    for(const input of [official,pasted]) {
+      const fixed=await fixLink(input,{},choices);
+      assert.equal(fixed.platform,platform);
+      assert.equal(fixed.url,official);
+      assert.equal(fixed.preview,preview);
+    }
+    assert.equal(stripTracking(pasted),preview);
+    assert.equal(applyProvider(preview,platform,'mbed'),preview);
+    assert.equal(linkIdentity(preview,platform),linkIdentity(official,platform));
+    assert.equal(providerMatches(preview,PROVIDERS.instagram),platform==='instagram');
+    assert.equal(providerMatches(preview,PROVIDERS.facebook),platform==='facebook');
+  }
+  assert.equal((await fixLink('https://mbedfx.app/igloo/p/abc')).platform,undefined);
+  assert.equal((await fixLink('https://mbedfx.app/reel/abc')).platform,undefined);
 });
 test('LinkedIn is cleaned without rewriting to an unverified host',async()=>{
   assert.equal((await fixLink('https://linkedin.com/posts/test?trackingId=123&keep=x')).url,'https://linkedin.com/posts/test?keep=x');
@@ -559,7 +586,7 @@ test('Instagram preview appears above linked attribution with only a retry butto
   assert.equal(sent.data.reply_markup.inline_keyboard[0].length,1);
   const [retry]=sent.data.reply_markup.inline_keyboard[0];
   assert.ok(!retry.url);
-  assert.match(retry.text,/^↻ Retry · EMBEDS · 1\/6$/);assert.match(retry.callback_data,/^e:instagram:/);
+  assert.match(retry.text,/^↻ Retry · EMBEDS · 1\/8$/);assert.match(retry.callback_data,/^e:instagram:/);
 });
 test('Instagram layout preserves surrounding text before sender attribution',async()=>{
   calls.length=0;await update(message('Please watch https://instagram.com/reel/ContextLayout/ before Friday.',5,-5502));
@@ -576,7 +603,7 @@ test('retry keeps preview above text and removes the duplicate Instagram button'
   const edit=calls.find(c=>c.method==='editMessageText');
   assert.equal(edit.data.link_preview_options.show_above_text,true);
   assert.equal(edit.data.reply_markup.inline_keyboard[0].length,1);
-  assert.match(edit.data.reply_markup.inline_keyboard[0][0].text,/^↻ Retry · EMBEDS · 1\/6$/);
+  assert.match(edit.data.reply_markup.inline_keyboard[0][0].text,/^↻ Retry · EMBEDS · 1\/8$/);
   assert.ok(!edit.data.reply_markup.inline_keyboard[0][0].url);
   assert.match(edit.data.text,/Shared by <a href="https:\/\/instagram.com\/reel\/RetryLayout\/">elSapo<\/a>/);
 });
@@ -610,8 +637,10 @@ test('Instagram retry rotation contains no retired providers',async()=>{
   calls.length=0;await update(message('/providers',5,-5603));
   const text=calls.find(c=>c.method==='sendMessage').data.text;
   const instagram=text.split('<b>instagram</b>:')[1].split('\n')[1];
-  assert.match(instagram, /embeds, uu, to, zz, fx, ins/);
+  assert.match(instagram, /embeds, uu, to, zz, fx, ins, mbed, igfix/);
   assert.doesNotMatch(instagram, /\b(?:ee|revived|kk|kkclip|vx)\b/);
+  const facebook=text.split('<b>facebook</b>:')[1].split('\n')[1];
+  assert.match(facebook, /bed, cot, embeds, mbed/);
 });
 
 
@@ -1154,7 +1183,8 @@ for(const fixture of sanitisationCases)test('sanitisation corpus: '+fixture.name
     const configured=await fixLink(fixture.input,{}, {[fixture.platform]:key},{weibo:1},noNetwork);
     assert.ok(!configured.url.includes('secret'));assert.ok(!configured.preview.includes('secret'));
     const expected=new URL(fixture.expected),preview=new URL(configured.preview);
-    assert.equal(preview.pathname,expected.pathname);assert.equal(preview.search,expected.search);assert.equal(preview.hash,expected.hash);
+    const prefix=PROVIDERS[fixture.platform].path_prefixes?.[key]??'';
+    assert.equal(preview.pathname,prefix+expected.pathname);assert.equal(preview.search,expected.search);assert.equal(preview.hash,expected.hash);
     if(!Object.hasOwn(PROVIDERS[fixture.platform].noauth_embed??{},key)) {
       const pasted=await fixLink(configured.preview,{}, {},{weibo:1},noNetwork);
       // Pasted proxy URLs normalise to the first official host (X has two).
@@ -1552,6 +1582,38 @@ test('repair skips an Instagram error card served with HTTP 200', async () => {
     const edit = calls.find(call => call.method === 'editMessageText');
     assert.equal(edit.data.link_preview_options.url, 'https://zzinstagram.com/reel/DgKDChjK7IP/');
     assert.match(edit.data.text, /instagram\.com\/reel\/DgKDChjK7IP\//);
+  } finally {
+    providerResponse = null;
+  }
+});
+
+test('Facebook repair skips generic and thumbnail-only cards, then uses the mBedFX video route', async () => {
+  const chat = -7432;
+  const sent = await createPost('https://facebook.com/reel/123/?fbclid=secret', chat);
+  const genericCard = '<meta property="og:title" content="Facebook post">' +
+    '<meta property="og:description" content="Open this public post on Facebook.">' +
+    '<meta property="og:image" content="placeholder.png">';
+  assert.equal(usableMetadata(genericCard), false);
+  assert.equal(usableMetadata('<meta property="og:title" content="Instagramfix">' +
+    '<meta property="og:description" content="Sorry, this post couldn&#39;t be loaded.">'), false);
+  assert.equal(usableMetadata('<meta property="og:title" content="Couldn’t load this Facebook post">' +
+    '<meta property="og:image" content="placeholder.png">'), false);
+  providerCalls.length = 0;
+  providerResponse = url => ({
+    'facecot.com': () => new Response(genericCard),
+    'fb.embeds.now': publicCard,
+    'mbedfx.app': publicVideo,
+  })[url.hostname]();
+  try {
+    await update(message('/repair', 5, chat, {reply_to_message: {message_id: sent.botId}}));
+    assert.deepEqual(providerCalls, [
+      'https://facecot.com/reel/123/',
+      'https://fb.embeds.now/reel/123/',
+      'https://mbedfx.app/fb/reel/123/',
+    ]);
+    const edit = calls.find(call => call.method === 'editMessageText');
+    assert.equal(edit.data.link_preview_options.url, 'https://mbedfx.app/fb/reel/123/');
+    assert.match(edit.data.text, /href="https:\/\/facebook\.com\/reel\/123\/"/);
   } finally {
     providerResponse = null;
   }

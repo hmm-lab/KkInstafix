@@ -29,7 +29,7 @@ import time
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "health-check-not-used")
@@ -80,7 +80,7 @@ def has_usable_embed(body, content_type="text/html", require_video=False):
     parser = _Metadata()
     parser.feed(body)
     values = parser.values
-    title = (values.get("og:title") or values.get("twitter:title") or "").strip().lower()
+    title = (values.get("og:title") or values.get("twitter:title") or "").lower().replace("’", "'")
     description = (values.get("og:description") or values.get("twitter:description") or "").lower().replace("’", "'")
     video = any(values.get(k) for k in (
         "og:video", "og:video:url", "og:video:secure_url", "twitter:player:stream",
@@ -93,6 +93,10 @@ def has_usable_embed(body, content_type="text/html", require_video=False):
         "sorry, this link couldn't be loaded", "this doesn't exist anymore, is private",
     )):
         return False
+    if title == "instagramfix" and description.startswith("sorry, this post couldn't be loaded"):
+        return False
+    if title == "facebook post" and description == "open this public post on facebook.":
+        return False
     if title in {"fxtwitter", "fixupx"} and description.startswith("sorry, that post doesn't exist"):
         return False
     if title == "vxreddit" and description.startswith("failed to get data from reddit"):
@@ -103,7 +107,7 @@ def has_usable_embed(body, content_type="text/html", require_video=False):
         "log in", "login", "sign up", "something went wrong", "not found", "unavailable",
         "access denied",
     )) or title in {"notice", "embed failed"} or title.startswith((
-        "failed to get post", "couldn't load this instagram post",
+        "failed to get post", "couldn't load this instagram post", "couldn't load this facebook post",
     )):
         return False
     return video or bool(not require_video and title and (description or any(
@@ -138,9 +142,14 @@ def is_up(code):
 
 
 def expects_video(platform, url):
-    path = urlparse(url).path
+    parsed = urlparse(url)
+    path = bot.provider_post_path(parsed, bot.PROVIDERS.get(platform, {}))
     return bool(
         platform == "instagram" and re.match(r"^/(?:[^/]+/)?(?:reels?|tv)/[^/]+", path, re.I)
+        or platform == "facebook" and (
+            re.match(r"^/(?:[^/]+/)?(?:reels?|videos)/[^/]+|^/share/[rv]/[^/]+", path, re.I)
+            or re.fullmatch(r"/watch/?", path, re.I) and parse_qs(parsed.query).get("v")
+        )
         or platform == "tiktok" and re.match(r"^/@[^/]+/video/\d+(?:/|$)", path, re.I)
     )
 

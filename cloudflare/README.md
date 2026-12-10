@@ -46,12 +46,18 @@ return an explicit error when paused by the D1 allowance.
 ## Instagram provider refresh
 
 Embeds.now is the default. Retry cycles through Embeds.now, Uuinstagram,
-Toinstagram, Zzinstagram, FxInstagram (`fx`), and Ins.so.
+Toinstagram, Zzinstagram, FxInstagram (`fx`), Ins.so, mBedFX and Instagramfix.
 Saved VX, Eeinstagram and InstaFix Revived settings fall back to Embeds.now.
 Pasting an old provider link produces a cleaned official Instagram destination.
 Use Retry or `/repair` on an existing preview to switch providers. `/refresh`
 switches stored posts with the retired VX provider to the current default.
 See the [December provider checks](PROVIDER_REVIEW.md#provider-refresh--5-december-2026).
+
+Instagram also offers mBedFX (`mbed`) and Instagramfix (`igfix`). Facebook offers
+Facebed (`bed`), Facecot (`cot`), FB Embeds.now (`embeds`) and mBedFX (`mbed`).
+Pasted mBedFX links use `/ig/` for Instagram and `/fb/` for Facebook. The bot
+preserves Instagram's `img_index` and Facebook's video ID in the clickable link.
+See the [public post checks](PROVIDER_REVIEW.md#instagram-and-facebook-provider-expansion).
 
 ## TikTok click-through links
 
@@ -77,7 +83,7 @@ providers.
 
 ## Features in 2.4.0
 
-- Reply to a recent fixed post with `/repair` to try up to three configured preview backends. Each check reads at most 8 KiB of metadata and follows at most one HTTPS redirect, limited to its own host or a verified provider destination. A success edits the existing post using the durable operation journal. Instagram reels and TikTok video links need video metadata or a direct video response. Known error cards count as failed checks. Inconclusive checks keep the current post. Checks run only on request, with a 30-second cooldown per user/chat and a maximum of six fetches per attempt. Direct media responses are checked from their headers and the body is cancelled. Telegram playback remains client-dependent.
+- Reply to a recent fixed post with `/repair` to try up to three configured preview backends. Each check reads at most 8 KiB of metadata and follows at most one HTTPS redirect, limited to its own host or a verified provider destination. A success edits the existing post using the durable operation journal. Instagram reels, Facebook video links and TikTok video links need video metadata or a direct video response. Known error cards count as failed checks. Inconclusive checks keep the current post. Checks run only on request, with a 30-second cooldown per user/chat and a maximum of six fetches per attempt. Direct media responses are checked from their headers and the body is cancelled. Telegram playback remains client-dependent.
 - Inline mode offers the default preview for each link first, then alternative providers, up to 24 choices. Each selection retains the full message and all cleaned destinations. It does not probe providers while typing. Browser-only aliases are not duplicated as preview choices.
 - `/music <track or album URL>` (or reply to one) builds a Songlink/Albumlink redirect. An extra universal music result is available inline; ordinary Spotify rewriting is unchanged. Supported input services: Spotify (including its share hosts), Apple Music, YouTube Music, Tidal, Deezer, SoundCloud, Pandora and Amazon Music. Artist pages and Spotify playlists are excluded. There is no Worker API lookup, API key, subscription or music download. Resolution and service availability depend on Songlink; not every catalogue item is supported.
 - `/appearance attribution off|on` and `/appearance preview compact|large` affect only the sender’s future posts. `/appearance reset` removes their overrides. Set defaults in a private chat; group settings override those defaults in that group. Inline mode uses private defaults. Layout is stored with each post, so someone else’s retry preserves it. Telegram may ignore media-size hints for some content. No redundant Instagram button is added.
