@@ -293,3 +293,27 @@ EmbedEZ with the matching TikTok share URL. Canonical links use
 `tiktokez.com`. The Telegram preview provider is selected independently.
 These checks ran outside India. No network requests or database writes
 were added to the repost path.
+
+## Instagram and Facebook provider expansion
+
+Public checks on 10 December 2026 used Telegram's crawler user agent.
+Instagram samples included the reported reels `DgKDChjK7IP` and `DeTdd8XTHcY`,
+plus a third reel, a photo and a carousel. Facebook samples included reels
+`1134423309335584` and `1056346190744779`, short share `18WMhEx3aR`, Watch video
+`1664876787784263` and public photos. Missing-post controls exercised error pages.
+
+| Provider | Evidence |
+| --- | --- |
+| Instagram mBedFX (`mbed`) | Both reported reels returned playable MP4 bytes. The photo and carousel returned media. The sample carousel returned the same preview for its default view and `img_index=2`. |
+| Instagramfix (`igfix`) | Both reported reels returned playable MP4 bytes, and the photo and carousel had image metadata. The provider is affiliated with Embeds.now. |
+| Facecot (`cot`) | The sampled reel and short share returned playable MP4 bytes. Watch and photo links returned media metadata. A missing post returned a generic Facebook image with HTTP 200. |
+| FB Embeds.now (`embeds`) | The sampled reel and short share returned playable MP4 bytes. Watch and photo links returned media metadata. |
+| Facebook mBedFX (`mbed`) | The sampled reel and short share returned playable MP4 bytes on recheck. The sampled Watch video returned a thumbnail only. |
+
+The shared mBedFX hostname uses `/ig/` and `/fb/` to identify the platform.
+Video repair checks require video evidence on explicit Facebook video paths.
+Facebook's scheduled observation now uses the first public reel above.
+The previous defaults, Instagram `embeds` and Facebook `bed`, remain in place.
+The scheduled batch size, per-repair fetch limits and D1 schema are unchanged.
+Provider checks covered responses and ranged media requests. Rendering in the
+Telegram release chat is still pending.

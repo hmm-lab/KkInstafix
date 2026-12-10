@@ -33,7 +33,7 @@ PLATFORM_EMOJI = {
 }
 
 # Provider configurations. See cloudflare/PROVIDER_REVIEW.md for refresh evidence.
-PROVIDER_REVISION = "2026-12-05"
+PROVIDER_REVISION = "2026-12-10"
 PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.be', 'koutu.be'],
                          'options': {'native': 'www.youtube.com', 'koutube': 'koutube.com'}},
  'instagram': {'default': 'embeds',
@@ -44,7 +44,10 @@ PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.
                            'to': 'toinstagram.com',
                            'zz': 'zzinstagram.com',
                            'fx': 'fxinstagram.com',
-                           'ins': 'ins.so'},
+                           'ins': 'ins.so',
+                           'mbed': 'mbedfx.app',
+                           'igfix': 'instagramfix.com'},
+               'path_prefixes': {'mbed': '/ig'},
                'retired_options': {'vx': 'fxig.seria.moe'}},
  'twitter': {'default': 'vx',
              'domains': ['twitter.com', 'x.com'],
@@ -75,7 +78,11 @@ PROVIDERS = {'youtube': {'default': 'native', 'domains': ['youtube.com', 'youtu.
             'noauth_embed': {'redlib': 'vx'}},
  'facebook': {'default': 'bed',
               'domains': ['facebook.com', 'fb.com', 'fb.watch'],
-              'options': {'bed': 'facebed.seria.moe'}},
+              'options': {'bed': 'facebed.seria.moe',
+                          'cot': 'facecot.com',
+                          'embeds': 'fb.embeds.now',
+                          'mbed': 'mbedfx.app'},
+              'path_prefixes': {'mbed': '/fb'}},
  'threads': {'default': 'fix',
              'domains': ['threads.net', 'threads.com'],
              'options': {'fix': 'fixthreads.seria.moe', 'vx': 'vxthreads.net'}},

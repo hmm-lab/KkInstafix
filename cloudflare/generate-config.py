@@ -2,6 +2,7 @@
 import argparse
 import ast
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +42,9 @@ def config():
         aliases = provider.get('noauth_embed', {})
         retired = provider.get('retired_options', {})
         browser = provider.get('browser_provider')
+        for key, prefix in provider.get('path_prefixes', {}).items():
+            if key not in options or not re.fullmatch(r'/[a-z0-9-]+', prefix):
+                raise SystemExit(f'Invalid provider path prefix for {platform}/{key}')
         if (provider['default'] not in options or retired.keys() & options.keys()
                 or (browser is not None and browser not in options)
                 or set(retired.values()) & set(options.values()) or any(

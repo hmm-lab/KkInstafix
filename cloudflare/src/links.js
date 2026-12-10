@@ -23,6 +23,18 @@ export function urls(text) { return [...text.matchAll(/https?:\/\/[^\s<>]+/gi)].
 const hostOf = url => url.hostname.toLowerCase().replace(/^www\./, '');
 const retiredHost = (host, config) => Object.values(config?.retired_options ?? {}).includes(host);
 const browserShortHost = (host, config) => Object.values(config?.browser_short_hosts ?? {}).includes(host);
+export function providerKey(url, config) {
+  const host = hostOf(url);
+  return Object.keys(config?.options ?? {}).find(key => {
+    const prefix = config.path_prefixes?.[key];
+    return config.options[key] === host && (!prefix || url.pathname.startsWith(prefix + '/'));
+  });
+}
+export function providerPostPath(url, config) {
+  const prefixes = config?.path_prefixes;
+  const prefix = prefixes?.[providerKey(url, config)];
+  return prefix ? url.pathname.slice(prefix.length) : url.pathname;
+}
 export function platformFor(url) {
   const host = hostOf(url);
   if (fixerHosts.has(host)) return null;
@@ -35,7 +47,7 @@ export function stripTracking(raw, platform=null) {
   const url = new URL(raw);
   platform ??= Object.entries(PROVIDERS).find(([,p]) =>
     p.domains.some(d => hostOf(url)===d||hostOf(url).endsWith('.'+d)) ||
-    Object.values(p.options).includes(hostOf(url)) || retiredHost(hostOf(url),p) || browserShortHost(hostOf(url),p))?.[0];
+    providerKey(url,p) || retiredHost(hostOf(url),p) || browserShortHost(hostOf(url),p))?.[0];
   const host=hostOf(url),config=PROVIDERS[platform];
   const hostKeys=[...extraTracking].filter(([domain])=>host===domain||host.endsWith('.'+domain)||
     config?.domains.some(d=>d===domain||d.endsWith('.'+domain))).flatMap(([,keys])=>keys);
@@ -43,7 +55,7 @@ export function stripTracking(raw, platform=null) {
     ...(platform?[...TRACKING,...(PLATFORM_TRACKING[platform]??[])]:[])].map(k=>k.toLowerCase()));
   // Public Instagram content only needs its path and optional carousel index.
   // Share-token names change; do not depend on a complete tracking denylist.
-  const instagramContent=platform==='instagram'&&instagramContentPath.test(url.pathname);
+  const instagramContent=platform==='instagram'&&instagramContentPath.test(providerPostPath(url,config));
   let changed = false;
   for (const key of [...url.searchParams.keys()]) if (drop.has(key.toLowerCase()) || /^utm_/i.test(key) ||
     (instagramContent&&!INSTAGRAM_CONTENT_QUERY.includes(key.toLowerCase()))) {
@@ -54,7 +66,9 @@ export function stripTracking(raw, platform=null) {
 export function applyProvider(raw, platform, key) {
   const p = PROVIDERS[platform];
   if (!p?.options[key]) return raw;
-  const u = new URL(raw); u.hostname = p.options[key]; u.port = ''; u.username = ''; u.password = '';
+  const u = new URL(raw);
+  u.pathname = (p.path_prefixes?.[key] ?? '') + providerPostPath(u,p);
+  u.hostname = p.options[key]; u.port = ''; u.username = ''; u.password = '';
   return stripTracking(u.href, platform);
 }
 export function browserDestination(raw, platform) {
@@ -77,6 +91,7 @@ export function fixedFor(raw, platform, key) {
   }
   if(platform==='instagram'&&PROVIDERS.instagram.options[key]) {
     const official=new URL(raw);
+    official.pathname=providerPostPath(official,PROVIDERS.instagram);
     official.protocol='https:';official.hostname='instagram.com';official.port='';official.username='';official.password='';
     const url=stripTracking(official.href,'instagram');
     return {url,preview:applyProvider(url,platform,previewKey)};
@@ -87,6 +102,7 @@ export function fixedFor(raw, platform, key) {
   if(Object.hasOwn(config.noauth_embed??{},key))
     return {url:applyProvider(raw,platform,key),preview:applyProvider(raw,platform,previewKey)};
   const official=new URL(raw),host=hostOf(official);
+  official.pathname=providerPostPath(official,config);
   if(!config.domains.some(d=>host===d||host.endsWith('.'+d)))official.hostname=config.domains[0];
   official.protocol='https:';official.port='';official.username='';official.password='';
   return {url:browserDestination(config.browser_provider?raw:official.href,platform),
@@ -94,9 +110,10 @@ export function fixedFor(raw, platform, key) {
 }
 // Recognize pasted embed-proxy links, while leaving deliberate browser
 // frontends (e.g. XCancel/Redlib) alone.
-export const rewritePlatform=u=>platformFor(u)??Object.entries(PROVIDERS).find(([,p])=>
-  retiredHost(hostOf(u),p)||browserShortHost(hostOf(u),p)||
-  Object.entries(p.options).some(([key,host])=>hostOf(u)===host&&!Object.hasOwn(p.noauth_embed??{},key)))?.[0]??null;
+export const rewritePlatform=u=>platformFor(u)??Object.entries(PROVIDERS).find(([,p])=>{
+  const host=hostOf(u),key=providerKey(u,p);
+  return retiredHost(host,p)||browserShortHost(host,p)||(key&&!Object.hasOwn(p.noauth_embed??{},key));
+})?.[0]??null;
 // Telegram can provide a URL entity whose visible text omits the scheme.
 export function normalizeEntityUrl(raw) {
   if (/^[a-z0-9.-]+(?:[/?#]|$)/i.test(raw) && !/\s/.test(raw)) {
@@ -176,11 +193,13 @@ export async function fixLink(raw, settings={}, choices={}, overrides={}, net=fe
   const originalPlatform = rewritePlatform(input);
   if (!clean && originalPlatform && (overrides[originalPlatform]??(originalPlatform==='weibo'?0:1))===0) return {url:raw};
   const expanded = canonical(await expand(canonical(trimmed),net,cache));
-  const platform = rewritePlatform(new URL(expanded));
+  const expandedURL = new URL(expanded);
+  const platform = rewritePlatform(expandedURL);
   if (clean) return {url:stripTracking(expanded,platform)+tail};
   if (!platform) return {url:stripTracking(expanded)+tail,preview:stripTracking(expanded),raw:trimmed};
   if ((overrides[platform]??(platform==='weibo'?0:1))===0) return {url:raw};
-  if (platform==='instagram' && !instagramContentPath.test(new URL(expanded).pathname) && !/^\/(s|share)\//i.test(new URL(expanded).pathname)) return {url:stripTracking(expanded,platform)+tail,preview:stripTracking(expanded,platform),raw:trimmed};
+  const path = providerPostPath(expandedURL,PROVIDERS[platform]);
+  if (platform==='instagram' && !instagramContentPath.test(path) && !/^\/(s|share)\//i.test(path)) return {url:stripTracking(expanded,platform)+tail,preview:stripTracking(expanded,platform),raw:trimmed};
   if(platform==='furtrack'&&!/^\/p\/\d+\/?$/.test(new URL(expanded).pathname))return {url:stripTracking(expanded,platform)+tail,preview:stripTracking(expanded,platform),raw:trimmed};
   const p = PROVIDERS[platform], preferred = p.options[choices[platform]]?choices[platform]:p.default;
   if (p.browser_short_hosts) {

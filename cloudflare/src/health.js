@@ -1,5 +1,5 @@
 import {PROVIDERS} from './config.js';
-import {applyProvider} from './links.js';
+import {applyProvider,providerPostPath} from './links.js';
 
 export const COOLDOWN_SECONDS=6*3600;
 export const FAILURE_THRESHOLD=3;
@@ -15,7 +15,7 @@ export const CONTENT_SAMPLES={
 // These are observation-only samples; landing/profile pages cannot justify a quarantine.
 export const OBSERVATION_SAMPLES={
   furtrack:'https://furtrack.com/p/826598',
-  reddit:'https://reddit.com/r/announcements/',facebook:'https://facebook.com/NASA',threads:'https://threads.com/@zuck',
+  reddit:'https://reddit.com/r/announcements/',facebook:'https://facebook.com/reel/1134423309335584/',threads:'https://threads.com/@zuck',
   piviv:'https://pixiv.net/en',tumblr:'https://tumblr.com/staff',bilibili:'https://bilibili.com/video/BV1xx411c7mD',
   snapchat:'https://snapchat.com/add/team.snapchat',spotify:'https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8',
   twitch:'https://twitch.tv/nasa',ifunny:'https://ifunny.co/',furaffinity:'https://furaffinity.net/user/fender/',
@@ -34,8 +34,10 @@ const redirectHosts = new Map([
 ]);
 
 export function expectsVideo(platform, raw) {
-  const path = new URL(raw).pathname;
+  const url = new URL(raw),path = providerPostPath(url,PROVIDERS[platform]);
   return (platform === 'instagram' && /^\/(?:[^/]+\/)?(?:reels?|tv)\/[^/]+/i.test(path)) ||
+    (platform === 'facebook' && (/^\/(?:[^/]+\/)?(?:reels?|videos)\/[^/]+|^\/share\/[rv]\/[^/]+/i.test(path) ||
+      (/^\/watch\/?$/i.test(path) && !!url.searchParams.get('v')))) ||
     (platform === 'tiktok' && /^\/@[^/]+\/video\/\d+(?:\/|$)/i.test(path));
 }
 
@@ -65,10 +67,12 @@ export function usableMetadata(body,type='text/html',requireVideo=false) {
   if(/^(?:fxinstagram|embed fixer|embed fixes|embedez)$/i.test(title)&&!video)return false;
   if(/^(?:fix instagram embeds|furtrack)$/i.test(title)&&/^post not found\b/i.test(description))return false;
   if (/^embeds\.now$/i.test(title)&&/^(?:sorry, this link couldn't be loaded|this doesn't exist anymore, is private)\b/i.test(description)) return false;
+  if (/^instagramfix$/i.test(title)&&/^sorry, this post couldn't be loaded\b/i.test(description)) return false;
+  if (/^facebook post$/i.test(title)&&/^open this public post on facebook\.$/i.test(description)) return false;
   if (/^(?:fxtwitter|fixupx)$/i.test(title)&&/^sorry, that post doesn.t exist/i.test(description))return false;
   if (/^vxreddit$/i.test(title)&&/^failed to get data from reddit\b/i.test(description))return false;
   if(/^unknown$/i.test(title)&&/purpose of EmbedEZ/i.test(description))return false;
-  if(/log\s*in|sign\s*up|not found|unavailable|access denied|something went wrong|^notice$|^embed failed$|^failed to get post\b|^couldn.t load this instagram post\b/i.test(title))return false;
+  if(/log\s*in|sign\s*up|not found|unavailable|access denied|something went wrong|^notice$|^embed failed$|^failed to get post\b|^couldn.t load this (?:instagram|facebook) post\b/i.test(title))return false;
   return !!(video||(!requireVideo&&title&&(values['og:image']||values['og:image:url']||
     values['og:image:secure_url']||values['twitter:image']||description)));
 }
