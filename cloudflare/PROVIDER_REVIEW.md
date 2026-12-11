@@ -317,3 +317,11 @@ The previous defaults, Instagram `embeds` and Facebook `bed`, remain in place.
 The scheduled batch size, per-repair fetch limits and D1 schema are unchanged.
 Provider checks covered responses and ranged media requests. Rendering in the
 Telegram release chat is still pending.
+
+## Tracking cleanup across providers
+
+The X link reported on 11 December 2026 carried `ref_src` and `ref_url` from an
+embedded post. The cleanup rules now remove those referrers on X, Twitter and
+all configured X preview hosts. The offline sanitisation fixtures exercise
+every configured provider, including pasted proxy links and functional query
+parameters. Provider availability is checked separately.

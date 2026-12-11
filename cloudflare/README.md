@@ -586,6 +586,9 @@ and original-site-specific rules on both original and proxy URLs. YouTube share
 analytics are removed while video IDs, playlists, indexes and playback positions
 are retained, including during Shorts/short-link canonicalisation. Other required
 fields, such as Facebook comment IDs and Xiaohongshu access tokens, remain intact.
+X and its preview providers drop embedded-post attribution in `ref_src` and
+`ref_url` on repost, `/clean`, inline sharing and Retry. Tracking removal
+preserves the original encoding and order of retained query fields.
 See `presentation-cleanup-audit-2026-11-15.json` for coverage of all 22 platforms
 and 56 configured options. This audit checks bot behaviour, not fresh availability
 or playback of every third-party preview service.

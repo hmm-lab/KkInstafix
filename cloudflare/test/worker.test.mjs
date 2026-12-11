@@ -754,6 +754,16 @@ test('YouTube share analytics removed without losing video, playlist or playback
     assert.equal(q.get('t'),'1m30s');assert.equal(q.get('list'),'PL123');
   }
 });
+test('provider cleanup preserves query encoding, duplicate fields and the fragment',async()=>{
+  const input='https://mbedfx.app/fb/watch/?token=a%20b&%75tm_id=secret&v=123&token=%2f&flag#t=10';
+  const expected='?token=a%20b&v=123&token=%2f&flag#t=10';
+  const fixed=await fixLink(input,{}, {facebook:'mbed'});
+  assert.equal(fixed.url,'https://facebook.com/watch/'+expected);
+  assert.equal(fixed.preview,'https://mbedfx.app/fb/watch/'+expected);
+  assert.equal(stripTracking(input),'https://mbedfx.app/fb/watch/'+expected);
+  const unrelated='https://example.com/?ref_src=needed&ref_url=https%3A%2F%2Fexample.org%2F';
+  assert.equal(stripTracking(unrelated+'&utm_id=secret'),unrelated);
+});
 for(const host of ['koutube.com','koutu.be'])test('pasted YouTube proxy returns cleaned official URL: '+host,async()=>{
   const path=host==='koutu.be'?'/abc':'/watch?v=abc';
   const fixed=await fixLink(`https://${host}${path}${path.includes('?')?'&':'?'}si=secret&utm_new=secret&t=30`);
@@ -1185,6 +1195,12 @@ for(const fixture of sanitisationCases)test('sanitisation corpus: '+fixture.name
     const expected=new URL(fixture.expected),preview=new URL(configured.preview);
     const prefix=PROVIDERS[fixture.platform].path_prefixes?.[key]??'';
     assert.equal(preview.pathname,prefix+expected.pathname);assert.equal(preview.search,expected.search);assert.equal(preview.hash,expected.hash);
+    const original=new URL(fixture.input);
+    // Canonical short links can move the ID from a path to a query parameter.
+    if(original.pathname===expected.pathname) {
+      const dirtyProxy=preview.origin+preview.pathname+original.search+original.hash;
+      assert.equal(stripTracking(dirtyProxy),preview.href);
+    }
     if(!Object.hasOwn(PROVIDERS[fixture.platform].noauth_embed??{},key)) {
       const pasted=await fixLink(configured.preview,{}, {},{weibo:1},noNetwork);
       // Pasted proxy URLs normalise to the first official host (X has two).
@@ -1269,6 +1285,29 @@ test('Reddit screenshot link is clean in attribution, previews, /clean and inlin
   const sent=calls.find(c=>c.method==='sendMessage');assert.ok(!JSON.stringify(sent.data).includes('share_id'));assert.match(sent.data.text,/href="https:\/\/www.reddit.com/);
   calls.length=0;await update(message('/clean '+raw,5,chat));assert.ok(!calls.find(c=>c.method==='sendMessage').data.text.includes('share_id'));
   calls.length=0;await update({update_id:++id,inline_query:{id:'reddit-clean',from:{id:5},query:raw}});assert.ok(!JSON.stringify(calls.find(c=>c.method==='answerInlineQuery').data.results).includes('share_id'));
+});
+test('X embedded post referrers are removed in Telegram messages, inline results, /clean and old Retry buttons',async()=>{
+  const fixture=sanitisationCases.find(c=>c.name==='X embedded post referrers');
+  const raw=fixture.input,expected=fixture.expected,chat=-7110;
+  const sent=await createPost(raw,chat);
+  assert.ok(sent.text.includes(expected));
+  assert.equal(new URL(sent.post.links[0].preview).search,'');
+  assert.doesNotMatch(sent.text,/ref_src|ref_url/i);
+  calls.length=0;await update(message('/clean '+raw,5,chat));
+  const cleaned=calls.find(c=>c.method==='sendMessage').data.text;
+  assert.ok(cleaned.includes(expected));
+  assert.doesNotMatch(cleaned,/ref_src|ref_url/i);
+  calls.length=0;await update({update_id:++id,inline_query:{id:'x-embed-referrers',from:{id:5},query:raw}});
+  const results=calls.find(c=>c.method==='answerInlineQuery').data.results;
+  assert.ok(results.length>1);
+  assert.doesNotMatch(JSON.stringify(results),/ref_src|ref_url/i);
+  calls.length=0;
+  const old=new URL(raw),fingerprint=hash(old.pathname+old.search).slice(0,12);
+  await update({update_id:++id,callback_query:{id:'old-x-referrer',from:{id:5},data:'e:twitter:1:'+fingerprint,
+    message:{message_id:108,chat:{id:chat,type:'supergroup'},text:'Alice',entities:[{type:'text_link',offset:0,length:5,url:raw}]}}});
+  const edit=calls.find(c=>c.method==='editMessageText');
+  assert.ok(edit.data.text.includes(expected));
+  assert.equal(new URL(edit.data.link_preview_options.url).search,'');
 });
 for(const exhausted of [false,true])test('retry cleans stored Reddit targets from before the fix; exhausted='+exhausted,async()=>{
   const chat=exhausted?-7103:-7102,sent=await createPost(redditScreenshot,chat),store=new Store(db);

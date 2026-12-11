@@ -18,6 +18,12 @@
     "expected": "https://twitter.com/jack/status/20"
   },
   {
+    "name": "X embedded post referrers",
+    "platform": "twitter",
+    "input": "https://x.com/RogerWardell2/status/2122864712539132270?ref_src=twsrc%5Etfw%7Ctwcamp%5Etweetembed%7Ctwterm%5E2122864712539132270&REF_URL=https%3A%2F%2Fwww.cinemablend.com%2Fmovies%2Fthis-marvel-fan-edit-will-catch-you-up-ahead-avengers-doomsday-6-minutes",
+    "expected": "https://x.com/RogerWardell2/status/2122864712539132270"
+  },
+  {
     "name": "tiktok content path",
     "platform": "tiktok",
     "input": "https://tiktok.com/@mxmtoon/video/7354154112285527339?utm_new=secret&gclid=secret&si=secret",

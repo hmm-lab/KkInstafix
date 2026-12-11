@@ -164,3 +164,20 @@ def test_reddit_share_id_cleaned_from_original_and_every_provider():
         assert bot.strip_tracking(raw) == expected
     assert bot.strip_generic_tracking('https://reddit.com' + path + '?share_id=secret&context=3') == 'https://reddit.com' + path + '?context=3'
     assert bot.clean_url('https://example.com/post?share_id=needed') == 'https://example.com/post?share_id=needed'
+
+
+def test_x_embed_referrers_are_removed_from_all_x_provider_links():
+    path = '/RogerWardell2/status/2122864712539132270'
+    params = '?ref_src=twsrc%5Etfw%7Ctwcamp%5Etweetembed&REF_URL=https%3A%2F%2Fwww.cinemablend.com%2F'
+    for host in ['x.com', 'twitter.com', *bot.PROVIDERS['twitter']['options'].values()]:
+        expected = 'https://' + host + path
+        assert bot.clean_url(expected + params) == expected
+        assert bot.strip_tracking(expected + params) == expected
+    assert bot.clean_url('https://example.com/post' + params) == 'https://example.com/post' + params
+
+
+def test_provider_cleanup_preserves_query_encoding_and_order():
+    url = 'https://mbedfx.app/fb/watch/?token=a%20b&%75tm_id=secret&v=123&token=%2f&flag#t=10'
+    suffix = '/watch/?token=a%20b&v=123&token=%2f&flag#t=10'
+    assert bot.clean_url(url) == 'https://mbedfx.app/fb' + suffix
+    assert bot.apply_provider(url, 'facebook', 'cot') == 'https://facecot.com' + suffix

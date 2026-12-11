@@ -299,12 +299,14 @@ def _cycle_msg(fb, text, message_id=7, chat_id=-1201, entities=None):
 
 def test_cycle_provider_edits_to_next_provider_from_plain_url():
     fb = FakeBot()
-    msg = _cycle_msg(fb, "🐦 https://vxtwitter.com/u/status/1")
+    msg = _cycle_msg(fb, "🐦 https://vxtwitter.com/u/status/1?ref_src=twsrc%5Etfw&ref_url=https%3A%2F%2Fexample.com%2F#clip")
     cq = FakeCallbackQuery("e:twitter:1", msg, FakeUser(5, "Bob"))
     run(bot.handle_callback(FakeUpdate(callback_query=cq), FakeContext(fb)))
     assert cq.edits, "the message should be edited to the next provider"
     # twitter options order: vx, fx, ... → index 1 is fx
-    assert "fxtwitter.com" in cq.edits[0][0]
+    expected = "https://fxtwitter.com/u/status/1#clip"
+    assert expected in cq.edits[0][0]
+    assert cq.edits[0][1]["link_preview_options"].url == expected
     assert cq.answers, "the callback must be answered to clear the spinner"
 
 

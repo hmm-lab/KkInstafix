@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Remove X embed referrers from shared links and preview providers. Preserve the original encoding and order of other query fields during tracking removal, including when retrying a preview.
 - Require video evidence when repairing Facebook video links and reject generic missing-post cards from the new providers.
 - Require video evidence when repairing reels and TikTok videos. Recognise verified Zzinstagram, EmbedEZ and KKTikTok redirects within the existing probe budget, and reject more HTTP 200 error cards.
 - Use a public X photo post that currently returns cards from both control backends.
