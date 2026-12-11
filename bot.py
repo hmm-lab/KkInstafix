@@ -14,7 +14,7 @@ import uuid
 from collections import OrderedDict, deque
 import typing
 from typing import Optional, Set, Dict, Any, List, Tuple, FrozenSet, Callable, Awaitable
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse
 
 from telegram import (
     BotCommandScopeAllChatAdministrators,
@@ -86,8 +86,8 @@ PLATFORM_TRACKING = {
     "instagram": {"psln", "dlrf", "xtok", "vrfl"},
     # Reddit share attribution; keep comment/navigation parameters intact.
     "reddit": {"share_id"},
-    # Twitter/X share tokens: ?s=20&t=<token>, plus cxt context blobs.
-    "twitter": {"t", "cxt"},
+    # Twitter/X share tokens and referrers appended by embedded posts.
+    "twitter": {"t", "cxt", "ref_src", "ref_url"},
     # TikTok app/web session and referrer junk.
     "tiktok": {
         "is_from_webapp", "sender_device", "sender_web_id", "web_id",
@@ -398,6 +398,19 @@ def provider_post_path(parsed, config):
     return parsed.path[len(prefix):]
 
 
+def filter_tracking_query(url, parsed, drop, allowed=None):
+    # Decode only names. Keep the original bytes and order of functional fields.
+    drop = {key.lower() for key in drop}
+    kept = []
+    for field in parsed.query.split("&"):
+        key = unquote_plus(field.partition("=")[0]).lower()
+        if key in drop or key.startswith("utm_") or (allowed is not None and key not in allowed):
+            continue
+        kept.append(field)
+    query = "&".join(kept)
+    return url if query == parsed.query else parsed._replace(query=query).geturl()
+
+
 def strip_tracking(url: str, extra: Optional[Set[str]] = None) -> str:
     # Handle edge case: if there's no path/query/fragment, return original
     # (e.g., whitespace-only strings)
@@ -411,8 +424,10 @@ def strip_tracking(url: str, extra: Optional[Set[str]] = None) -> str:
 
     drop = _TRACKING_SET | set(GENERIC_TRACKING) | (extra or set())
     host = (parsed.hostname or "").lower().removeprefix("www.")
-    config = next((cfg for cfg in PROVIDERS.values()
-                   if provider_key(host, parsed.path, cfg) or any(host == d or host.endswith("." + d) for d in cfg["domains"])), None)
+    platform, config = next(((name, cfg) for name, cfg in PROVIDERS.items()
+                             if provider_key(host, parsed.path, cfg)
+                             or any(host == d or host.endswith("." + d) for d in cfg["domains"])), (None, None))
+    drop.update(PLATFORM_TRACKING.get(platform, ()))
     for domain, keys in HOST_TRACKING_MAP.items():
         if host == domain or host.endswith("." + domain) or (config and any(d == domain or d.endswith("." + domain) for d in config["domains"])):
             drop.update(keys)
@@ -420,15 +435,7 @@ def strip_tracking(url: str, extra: Optional[Set[str]] = None) -> str:
         config is PROVIDERS["instagram"]
         and re.match(INSTAGRAM_CONTENT_PATH, provider_post_path(parsed, config), re.IGNORECASE)
     )
-    kept = {
-        k: v
-        for k, v in parse_qs(parsed.query, keep_blank_values=True).items()
-        if k.lower() not in drop and not k.lower().startswith("utm_") and (not instagram_content or k.lower() in INSTAGRAM_CONTENT_QUERY)
-    }
-    return urlunparse(
-        (parsed.scheme, parsed.netloc, parsed.path, parsed.params,
-         urlencode(kept, doseq=True), parsed.fragment)
-    )
+    return filter_tracking_query(url, parsed, drop, INSTAGRAM_CONTENT_QUERY if instagram_content else None)
 
 
 def strip_generic_tracking(url: str) -> str:
@@ -445,16 +452,7 @@ def strip_generic_tracking(url: str) -> str:
     host_extra = HOST_TRACKING_MAP.get(host)
     if host_extra:
         drop |= host_extra
-    drop_lower = {d.lower() for d in drop}
-    kept = {
-        k: v
-        for k, v in parse_qs(parsed.query, keep_blank_values=True).items()
-        if k.lower() not in drop_lower and not k.lower().startswith("utm_")
-    }
-    return urlunparse(
-        (parsed.scheme, parsed.netloc, parsed.path, parsed.params,
-         urlencode(kept, doseq=True), parsed.fragment)
-    )
+    return filter_tracking_query(url, parsed, drop)
 
 
 def trim(raw: str) -> Tuple[str, str]:
@@ -840,7 +838,7 @@ async def fix_url(raw: str, chat_id: int, chat_settings: Dict[str, Any]) -> Tupl
         # (e.g. YouTube ?si=, generic utm_*/fbclid params). Also catches youtu.be
         # expansion: the expanded URL differs from original_url even if no
         # additional params need stripping.
-        cleaned = strip_generic_tracking(url)
+        cleaned = clean_url(url)
         if cleaned != original_url:
             return cleaned + tail, None, cleaned, cleaned
         return raw, None, None, None
@@ -1994,22 +1992,12 @@ async def _cycle_provider(cq, data: str, chat_id: int) -> None:
         await _answer(f"Entity error: {e}", alert=True)
         return
 
-    logger.info("Cycle: url=%s display=%s", current_url, display_text)
     if not current_url:
         await _answer(f"No URL found in message (text={msg.text!r:.80})", alert=True)
         return
 
-    # Swap host to the new provider, preserving path/query exactly.
     try:
-        parsed = urlparse(current_url)
-        new_host = PROVIDERS[platform]["options"][key]
-        new_url = urlunparse((parsed.scheme, new_host, parsed.path, parsed.params, parsed.query, ""))
-        noauth_embed = PROVIDERS[platform].get("noauth_embed", {})
-        if key in noauth_embed:
-            embed_host = PROVIDERS[platform]["options"][noauth_embed[key]]
-            preview_url = urlunparse((parsed.scheme, embed_host, parsed.path, parsed.params, parsed.query, ""))
-        else:
-            preview_url = new_url
+        new_url, preview_url = build_fixed_for_key(current_url, platform, key)
 
         emoji = PLATFORM_EMOJI.get(platform, "")
         safe_url = _html.escape(new_url, quote=True)

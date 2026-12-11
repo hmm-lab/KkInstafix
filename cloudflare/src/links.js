@@ -56,12 +56,15 @@ export function stripTracking(raw, platform=null) {
   // Public Instagram content only needs its path and optional carousel index.
   // Share-token names change; do not depend on a complete tracking denylist.
   const instagramContent=platform==='instagram'&&instagramContentPath.test(providerPostPath(url,config));
-  let changed = false;
-  for (const key of [...url.searchParams.keys()]) if (drop.has(key.toLowerCase()) || /^utm_/i.test(key) ||
-    (instagramContent&&!INSTAGRAM_CONTENT_QUERY.includes(key.toLowerCase()))) {
-    url.searchParams.delete(key); changed = true;
-  }
-  return changed ? url.href : raw;
+  const fields = url.search.slice(1).split('&');
+  // Decode only the name so functional values retain their encoding and order.
+  const kept = fields.filter(field => {
+    const key = new URLSearchParams('?' + field).keys().next().value?.toLowerCase() ?? '';
+    return !drop.has(key) && !key.startsWith('utm_') && (!instagramContent || INSTAGRAM_CONTENT_QUERY.includes(key));
+  });
+  if (kept.length === fields.length) return raw;
+  url.search = kept.join('&');
+  return url.href;
 }
 export function applyProvider(raw, platform, key) {
   const p = PROVIDERS[platform];
