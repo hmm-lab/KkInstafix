@@ -3,10 +3,10 @@ export class TelegramError extends Error {
 }
 export class Telegram {
   constructor(token,net=(input,init)=>fetch(input,init)) {this.token=token;this.net=net;}
-  async call(method,data={}) {
+  async call(method,data={},timeout=10000) {
     let response;
     try {response=await this.net(`https://api.telegram.org/bot${this.token}/${method}`,{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(10000),
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(timeout),
     });} catch {throw new TelegramError(0,'Telegram network request did not complete');}
     let body;
     try {body=await response.json();} catch {throw new TelegramError(response.status,'Invalid Telegram API response');}
@@ -14,6 +14,25 @@ export class Telegram {
     return body.result;
   }
   async send(chat,text,options={}) {return this.call('sendMessage',{chat_id:chat,text,disable_notification:true,...options});}
+  previewProgress(chat,thread,source) {
+    let notice;
+    const timer=setTimeout(()=>{
+      notice=this.call('sendMessage',{chat_id:chat,text:'⏳ Preparing your preview…',disable_notification:true,
+        message_thread_id:thread,reply_parameters:{message_id:source,allow_sending_without_reply:true}},3000).catch(()=>null);
+    },2500);
+    return async delivered=>{
+      clearTimeout(timer);
+      const message=await notice;
+      if(!message?.message_id)return;
+      const target={chat_id:chat,message_id:message.message_id};
+      try {
+        if(delivered)await this.call('deleteMessage',target,3000);
+        else await this.call('editMessageText',{...target,text:'Telegram didn’t confirm the preview. Your original link was kept.'},3000);
+      } catch {
+        // The optional notice must never interfere with the repost or its recovery.
+      }
+    };
+  }
   async sendSavedMedia(chat,saved,caption,options) {
     const video=saved.type==='video/mp4';
     // Telegram's URL fetch limit for photos is 5 MB.

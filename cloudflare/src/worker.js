@@ -14,7 +14,7 @@ import {Telegram,TelegramError} from './telegram.js';
 import {command,callback} from './commands.js';
 import {readBounded,matchesSecret,hash,seal,unseal} from './security.js';
 import {SETUP_HTML} from './setup.js';
-import {preferSavedMedia,serveSavedMedia} from './saved-media.js';
+import {canSaveMedia,preferSavedMedia,serveSavedMedia} from './saved-media.js';
 
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
   'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
@@ -116,6 +116,7 @@ async function rewrite(msg,update,store,tg,ctx) {
   }
   const reservations=[];
   let sent=false;
+  let finishProgress;
   try {
     for(const link of result.links) {
       const key=await hash(duplicateDestination(link));
@@ -127,7 +128,11 @@ async function rewrite(msg,update,store,tg,ctx) {
       entities:msg.text!==undefined?msg.entities:msg.caption_entities,
       plainText:result.text,links:result.links,label});
     const post=await makePost(msg,result,label,null,settings);
-    if(!protectedLinks)await preferSavedMedia(post.links[post.preview_index],ctx,store,tg.net,{save:true});
+    const selected=post.links[post.preview_index];
+    if(!protectedLinks) {
+      if(ctx.media&&canSaveMedia(selected))finishProgress=tg.previewProgress(chat,msg.message_thread_id,msg.message_id);
+      await preferSavedMedia(selected,ctx,store,tg.net,{save:true});
+    }
     const view=await postView(post,{html,plain,fallback,protectedLinks});
     const preview=view.preview;
     let keyboard=view.keyboard.inline_keyboard.length?view.keyboard:undefined;
@@ -155,7 +160,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     const replyId=companion||msg.caption||update.edited_message||update.edited_channel_post?msg.message_id:msg.reply_to_message?.message_id;
     const delivery={message_thread_id:msg.message_thread_id,reply_parameters:replyId?{message_id:replyId,allow_sending_without_reply:true}:undefined};
     await store.finishUpdate(update.update_id,'sending',stamp);
-    const saved=post.links[post.preview_index]?.savedMedia;
+    const saved=selected?.savedMedia;
     const bare=update.message?.text?.trim()===first.original&&post.links.length===1&&!protectedLinks&&!companion;
     const native=bare&&saved?await tg.sendSavedMedia(chat,saved,html,delivery):null;
     const delivered=native??await tg.deliver(chat,html,plain,{...delivery,link_preview_options:preview,reply_markup:keyboard,fallback_message:fallback});
@@ -166,6 +171,7 @@ async function rewrite(msg,update,store,tg,ctx) {
       {original:captureOriginal(msg),platform:first.platform,provider:first.previewKey??first.key,post:companion||native?null:post,source_id:msg.message_id});
     if(update.message?.text&&!companion) await tg.remove(chat,msg.message_id);
   } finally {
+    await finishProgress?.(sent);
     if(!sent) {
       for(const r of reservations)await store.releaseRecent('fix',chat,r.eventKey,stamp);
       await store.stmt('DELETE FROM rate_events WHERE chat_id=? AND user_id=? AND event_id=?',chat,user,update.update_id).run();
