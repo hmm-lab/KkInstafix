@@ -14,6 +14,22 @@ export class Telegram {
     return body.result;
   }
   async send(chat,text,options={}) {return this.call('sendMessage',{chat_id:chat,text,disable_notification:true,...options});}
+  async sendSavedMedia(chat,saved,caption,options) {
+    const video=saved.type==='video/mp4';
+    // Telegram's URL fetch limit for photos is 5 MB. Cached MP4s are at most 12 MiB.
+    if(!video&&saved.size>5_000_000)return null;
+    const file=saved.url+'/file';
+    try {
+      return await this.call(video?'sendVideo':'sendPhoto',{chat_id:chat,caption,parse_mode:'HTML',disable_notification:true,
+        ...options,...(video?{video:file,supports_streaming:true}:{photo:file})});
+    } catch(error) {
+      // A definitive rejection can fall back to a link preview. Ambiguous
+      // transport failures must leave the original and avoid a second send.
+      if(error instanceof TelegramError&&[400,403].includes(error.code))return null;
+      if(error instanceof TelegramError&&error.code>=500)throw new TelegramError(0,'Telegram media delivery was not confirmed');
+      throw error;
+    }
+  }
   async deliver(chat,html,plain,options={}) {
     const {fallback_message,...deliveryOptions}=options;
     options=deliveryOptions;
