@@ -105,7 +105,8 @@ retain their existing layout and **Open saved copy** control when available.
 
 The bot saves the selected link's first media file. Instagram carousel indices,
 spoiler links, unknown media hosts and redirects are skipped. The cache accepts
-images up to 12 MiB and MP4s up to 18 MiB. Telegram's direct photo delivery has
+images up to 12 MiB and MP4s up to 18 MiB, with a 12-second download deadline.
+Telegram's direct photo delivery has
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
