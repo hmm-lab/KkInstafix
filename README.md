@@ -26,6 +26,7 @@ Cloudflare 2.4.1 improves link detection, safe backup restores, and duplicate ha
 - Strips tracking parameters even from links it doesn't rewrite (e.g. YouTube `?si=`, `utm_*`, `fbclid`), using a conservative list that leaves ambiguous keys like `s`/`ref` alone. Platform-specific tracking is also stripped for Amazon, eBay, AliExpress, LinkedIn, Pinterest, Apple Music, Vimeo, and SoundCloud.
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
 - Posts supported saved photos and videos directly in Telegram for standalone social links, with a limit of 18 MiB per video. New Cloudflare copies expire after 24 hours.
+- Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
 - The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.
 - Deduplicates repeated links, stickers and GIFs. Plain-text spam deletion is opt-in for new chats; existing saved settings are preserved.

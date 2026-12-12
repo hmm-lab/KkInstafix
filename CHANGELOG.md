@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Show a temporary progress reply while preparing or sending a slow media preview in Telegram.
 - Prefer saved copies of supported public images and MP4s on Cloudflare, with an option to open the saved file and automatic seven-day expiry.
 - Added mBedFX and Instagramfix for Instagram, plus Facecot, FB Embeds.now and mBedFX for Facebook.
 - Check a specific public post across its platform’s providers with `tools/check_providers.py --platform … --url …`.

@@ -10,7 +10,8 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const video=Uint8Array.of(0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0);
 const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
-let mediaResponse,nativeError;
+const progressText='⏳ Preparing your preview…';
+let mediaResponse,nativeError,nativeDelay=0;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -19,13 +20,17 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
     const url=new URL(request.url);
     if(url.hostname==='api.telegram.org') {
       const method=url.pathname.split('/').at(-1),body=await request.json();
-      methods.push({method,body});
+      const call={method,body};
+      methods.push(call);
+      const messageId=200+methods.length;
+      if(method==='sendVideo'&&nativeDelay)await new Promise(resolve=>setTimeout(resolve,nativeDelay));
       if(['sendPhoto','sendVideo'].includes(method)&&nativeError) {
         if(nativeError===503)return new Response(null,{status:503});
         return Response.json({ok:false,error_code:nativeError,description:'Attachment rejected'});
       }
       const result=method==='getMe'?{id:33,is_bot:true,username:'KkInstaFixBot'}:
-        ['sendMessage','sendPhoto','sendVideo'].includes(method)?{message_id:200+methods.length}:true;
+        ['sendMessage','sendPhoto','sendVideo'].includes(method)?{message_id:messageId}:true;
+      call.result=result;
       return Response.json({ok:true,result});
     }
     downloads.push(url.href);
@@ -39,7 +44,7 @@ async function post(text,chat=-456,extra={}) {
   const result=await request('/webhook','POST',{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':secret},
     {update_id:++id,message:{message_id:id,chat:{id:chat,type:'supergroup'},from:{id:45,first_name:'Alex'},text,...extra}});
   assert.equal(result.status,200);
-  return methods.find(entry=>entry.method==='sendMessage'||(!nativeError&&['sendPhoto','sendVideo'].includes(entry.method)))?.body;
+  return methods.find(entry=>(entry.method==='sendMessage'&&entry.body.text!==progressText)||(!nativeError&&['sendPhoto','sendVideo'].includes(entry.method)))?.body;
 }
 const file=(bytes,type,length=bytes.length)=>new Response(bytes,{headers:{'Content-Type':type,'Content-Length':String(length)}});
 const card=(field,url)=>new Response(`<meta property="og:title" content="Example post"><meta property="${field}" content="${url}">`,{headers:{'Content-Type':'text/html; charset=utf-8'}});
@@ -56,6 +61,7 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/test.mp4'):file(video,'video/mp4');
   const sent=await post(url);
+  assert.ok(!methods.some(entry=>entry.body.text===progressText));
   assert.deepEqual(downloads,['https://mbedfx.app/ig/reel/StoredVideo/','https://mbedfx.app/_media/test.mp4']);
   assert.match(sent.caption,/href="https:\/\/instagram\.com\/reel\/StoredVideo\/"/);
   assert.equal(sent.supports_streaming,true);
@@ -148,4 +154,32 @@ test('a Reel matching the reported 14.6 MB file size is saved and sent as a Tele
     assert.equal(tail.headers.get('content-range'),'bytes 14570671-14570686/14570687');
     await tail.arrayBuffer();
   } finally {mediaResponse=undefined;}
+});
+
+test('slow delivery posts a quiet progress reply and removes it after the video arrives',async()=>{
+  nativeDelay=2900;
+  try {
+    const url='https://instagram.com/reel/StoredVideo/';
+    const sent=await post(url,-468,{message_thread_id:23});
+    assert.match(sent.video,/\/file$/);
+    const notice=methods.find(entry=>entry.body.text===progressText);
+    assert.ok(notice);
+    assert.equal(notice.body.message_thread_id,23);
+    assert.equal(notice.body.disable_notification,true);
+    assert.equal(notice.body.reply_parameters.message_id,id);
+    assert.ok(methods.some(entry=>entry.method==='deleteMessage'&&entry.body.message_id===notice.result.message_id));
+  } finally {nativeDelay=0;}
+});
+
+test('a slow unconfirmed delivery updates the progress reply and preserves the original',async()=>{
+  nativeDelay=2900;nativeError=503;
+  try {
+    const sent=await post('https://instagram.com/reel/StoredVideo/',-469);
+    assert.equal(sent,undefined);
+    const notice=methods.find(entry=>entry.body.text===progressText);
+    const edit=methods.find(entry=>entry.method==='editMessageText');
+    assert.equal(edit.body.message_id,notice.result.message_id);
+    assert.match(edit.body.text,/original link was kept/);
+    assert.ok(!methods.some(entry=>entry.method==='deleteMessage'));
+  } finally {nativeDelay=0;nativeError=undefined;}
 });

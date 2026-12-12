@@ -102,6 +102,9 @@ Telegram photo or playable video with the cleaned source link in its caption.
 The bot retains the original for `/undo`. If Telegram definitively rejects the
 attachment, the bot uses the normal link preview. Links with surrounding text
 retain their existing layout and **Open saved copy** control when available.
+If preparing or sending an eligible preview takes more than 2.5 seconds, the bot
+posts a quiet progress reply in the same chat topic. It removes that reply after
+delivery, or updates it if Telegram never confirms delivery.
 
 The bot saves the selected link's first media file. Instagram carousel indices,
 spoiler links, unknown media hosts and redirects are skipped. The cache accepts

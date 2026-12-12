@@ -42,6 +42,8 @@ function identity(link) {
   return null;
 }
 
+export const canSaveMedia=link=>!!identity(link);
+
 function approvedMedia(raw,base) {
   const u=new URL(raw.replaceAll('&amp;','&').replace(/&#(?:38|x26);/gi,'&'),base);
   return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&
