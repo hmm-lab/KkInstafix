@@ -16,7 +16,7 @@ export class Telegram {
   async send(chat,text,options={}) {return this.call('sendMessage',{chat_id:chat,text,disable_notification:true,...options});}
   async sendSavedMedia(chat,saved,caption,options) {
     const video=saved.type==='video/mp4';
-    // Telegram's URL fetch limit for photos is 5 MB. Cached MP4s are at most 12 MiB.
+    // Telegram's URL fetch limit for photos is 5 MB.
     if(!video&&saved.size>5_000_000)return null;
     const file=saved.url+'/file';
     try {

@@ -122,11 +122,30 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   assert.equal(downloads.length,2);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/oversized.mp4'):
-    file(video,'video/mp4',13*1024*1024);
+    file(video,'video/mp4',18*1024*1024+1);
   assert.equal((await post('https://instagram.com/reel/Oversized/',-463)).link_preview_options.url,'https://ig.embeds.now/reel/Oversized/');
   assert.equal(downloads.length,2);
   await reset();downloads.length=0;
   const spoiler=await post(reel,-462,{entities:[{type:'spoiler',offset:0,length:reel.length}]});
   assert.equal(spoiler.link_preview_options.is_disabled,true);
   assert.equal(downloads.length,0);
+});
+
+test('a Reel matching the reported 14.6 MB file size is saved and sent as a Telegram video',async()=>{
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  const bytes=new Uint8Array(14570687);
+  bytes.set(video);
+  mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/reel.mp4'):file(bytes,'video/mp4');
+  try {
+    const sent=await post('https://www.instagram.com/reel/DgrnhZuxR28/?fqnt=share-token',-467);
+    assert.match(sent.caption,/href="https:\/\/instagram\.com\/reel\/DgrnhZuxR28\/"/);
+    assert.equal(sent.supports_streaming,true);
+    const url=new URL(sent.video);
+    const head=await request(url.pathname,'HEAD');
+    assert.equal(head.headers.get('content-length'),String(bytes.length));
+    const tail=await request(url.pathname,'GET',{'Range':'bytes=-16'});
+    assert.equal(tail.status,206);
+    assert.equal(tail.headers.get('content-range'),'bytes 14570671-14570686/14570687');
+    await tail.arrayBuffer();
+  } finally {mediaResponse=undefined;}
 });

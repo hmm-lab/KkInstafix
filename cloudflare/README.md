@@ -104,10 +104,13 @@ attachment, the bot uses the normal link preview. Links with surrounding text
 retain their existing layout and **Open saved copy** control when available.
 
 The bot saves the selected link's first media file. Instagram carousel indices,
-spoiler links, unknown media hosts, redirects and files over 12 MiB are skipped.
+spoiler links, unknown media hosts and redirects are skipped. The cache accepts
+images up to 12 MiB and MP4s up to 18 MiB, with a 12-second download deadline.
+Telegram's direct photo delivery has
+its own 5 MB limit. Larger saved photos can use the normal preview workflow.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
-allows one acquisition attempt per minute across all chats and at most 400
+allows one acquisition attempt per minute across all chats and at most 266
 files in the bucket, for a maximum just over 5.0 GB of stored media. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
 
