@@ -183,3 +183,54 @@ test('a slow unconfirmed delivery updates the progress reply and preserves the o
     assert.ok(!methods.some(entry=>entry.method==='deleteMessage'));
   } finally {nativeDelay=0;nativeError=undefined;}
 });
+
+test('Reddit photos keep the title and description in Telegram and on the saved page',async()=>{
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  const raw='https://www.reddit.com/r/pics/comments/abcde/post_slug/?share_id=private';
+  const cardUrl='https://vxreddit.com/r/pics/comments/abcde/';
+  const imageUrl='https://i.redd.it/sample.jpeg';
+  downloads.length=0;
+  mediaResponse=u=>u.href===cardUrl?new Response('<meta property="og:title" content="The view &amp; the walk">'+
+    '<meta property="og:description" content="At sunrise &#x1f305; &lt;b&gt;from the coast&lt;/b&gt;">'+
+    `<meta property="og:image" content="${imageUrl}">`,{headers:{'Content-Type':'text/html'}}):file(image,'image/jpeg');
+  try {
+    const sent=await post(raw,-470);
+    assert.deepEqual(downloads,[cardUrl,imageUrl]);
+    assert.match(sent.caption,/The view &amp; the walk\nAt sunrise 🌅 &lt;b&gt;from the coast&lt;\/b&gt;/);
+    assert.match(sent.caption,/href="https:\/\/www\.reddit\.com\/r\/pics\/comments\/abcde\/post_slug\/"/);
+    const saved=new URL(sent.photo.replace(/\/file$/,''));
+    const page=await (await request(saved.pathname)).text();
+    assert.match(page,/<meta property="og:description" content="At sunrise 🌅 &lt;b&gt;from the coast&lt;\/b&gt;">/);
+    downloads.length=0;mediaResponse=undefined;
+    assert.equal((await post(raw,-471)).caption,sent.caption);
+    await post('https://reddit.com/r/pics/comments/abcde/post_slug/abcdef/',-472);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;}
+});
+
+test('Reddit videos use the validated audio-and-video render and reject altered redirects',async()=>{
+  const reset=()=>db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  await reset();downloads.length=0;
+  const params=new URLSearchParams({video_url:'https://v.redd.it/abcdef/CMAF_720.m3u8',audio_url:'https://v.redd.it/abcdef/CMAF_AUDIO_128.m3u8'});
+  const relay=`https://vxreddit.com/redditvideo.mp4?${params}`;
+  const converter=`https://ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws/?${params}`;
+  const render='https://renders.vxreddit.com/abcdef.mp4';
+  let ready=false;
+  mediaResponse=u=>{
+    if(u.href===render)return ready?file(video,'video/mp4'):new Response(null,{status:404});
+    if(u.href===relay)return new Response(null,{status:307,headers:{Location:converter}});
+    if(u.href===converter){ready=true;return new Response(null,{status:307,headers:{Location:render}});}
+    return card('og:video',relay.replaceAll('&','&amp;'));
+  };
+  try {
+    const sent=await post('https://www.reddit.com/r/videos/comments/abc123/a_video/',-473);
+    assert.ok(sent.supports_streaming);
+    assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/abc123/',render,relay,converter,render]);
+    await reset();downloads.length=0;ready=false;
+    const resolver=mediaResponse;
+    mediaResponse=u=>u.href===relay?new Response(null,{status:307,headers:{Location:converter.replace('v.redd.it','example.org')}}):resolver(u);
+    const fallback=await post('https://www.reddit.com/r/videos/comments/def456/another_video/',-474);
+    assert.equal(fallback.link_preview_options.url,'https://vxreddit.com/r/videos/comments/def456/another_video/');
+    assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/def456/',render,relay]);
+  } finally {mediaResponse=undefined;}
+});

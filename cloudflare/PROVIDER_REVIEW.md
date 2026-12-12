@@ -334,3 +334,9 @@ and FxTwitter for X. Public samples returned media metadata on mBedFX's
 download policy also allows X's video CDN on its known clip paths. The bot
 checks the response MIME type and declared length, streams the complete file to
 R2, and skips generic error or thumbnail-only responses for known video URLs.
+
+Reddit acquisition uses vxReddit post metadata. A public photo returned a JPEG
+from `i.redd.it`. Two public Reddit test videos returned MP4s with audio and video
+streams from `renders.vxreddit.com`. The tested conversion route used the same
+Reddit-hosted input playlists across both redirects. The Worker only follows
+that observed route and uses the normal preview if it cannot obtain the MP4.

@@ -14,7 +14,7 @@ import {Telegram,TelegramError} from './telegram.js';
 import {command,callback} from './commands.js';
 import {readBounded,matchesSecret,hash,seal,unseal} from './security.js';
 import {SETUP_HTML} from './setup.js';
-import {canSaveMedia,preferSavedMedia,serveSavedMedia} from './saved-media.js';
+import {canSaveMedia,preferSavedMedia,savedMediaCaption,serveSavedMedia} from './saved-media.js';
 
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
   'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
@@ -162,7 +162,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     await store.finishUpdate(update.update_id,'sending',stamp);
     const saved=selected?.savedMedia;
     const bare=update.message?.text?.trim()===first.original&&post.links.length===1&&!protectedLinks&&!companion;
-    const native=bare&&saved?await tg.sendSavedMedia(chat,saved,html,delivery):null;
+    const native=bare&&saved?await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,(fallback?.text??plain).length),delivery):null;
     const delivered=native??await tg.deliver(chat,html,plain,{...delivery,link_preview_options:preview,reply_markup:keyboard,fallback_message:fallback});
     sent=true;ctx.sent=true;
     // Persist recoverable content before deletion; storage errors keep originals.
