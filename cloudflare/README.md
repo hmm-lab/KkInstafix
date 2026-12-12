@@ -97,19 +97,22 @@ These features reuse existing D1 tables and per-invocation guards. Repair adds n
 With the `MEDIA_BUCKET` R2 binding, the bot prefers a saved version of a supported
 public Instagram, Facebook or X image or MP4. The bot may save a new file when
 reposting an eligible link or processing `/repair`. Inline searches and edits
-can reuse an existing copy. Cached previews retain the original click-through
-and provide an **Open saved copy** button. Telegram decides when it renders a
-video preview. The saved page also offers browser playback from the stored file.
+can reuse an existing copy. A standalone link can be delivered as a native
+Telegram photo or playable video with the cleaned source link in its caption.
+The bot retains the original for `/undo`. If Telegram definitively rejects the
+attachment, the bot uses the normal link preview. Links with surrounding text
+retain their existing layout and **Open saved copy** control when available.
 
 The bot saves the selected link's first media file. Instagram carousel indices,
 spoiler links, unknown media hosts, redirects and files over 12 MiB are skipped.
-The dedicated private Standard bucket expires objects after seven days. The bot
+The private Standard bucket expires new objects under `daily/` after one day.
+Saved URLs for earlier objects retain their original expiration. The bot
 allows one acquisition attempt per minute across all chats and at most 400
 files in the bucket, for a maximum just over 5.0 GB of stored media. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
 
 Set `media_bucket` in the deployment config to bind the dedicated bucket.
-Configure the seven-day deletion lifecycle before enabling the binding and use
+Configure the one-day deletion rule on the `daily/` prefix before enabling the binding and use
 a separate bucket for staging. A version without the R2 binding can run the bot
 with the normal preview providers. The feature uses the existing D1 schema.
 

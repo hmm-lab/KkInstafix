@@ -10,7 +10,7 @@ const digest=value=>createHash('sha256').update(value).digest('hex');
 const video=Uint8Array.of(0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0);
 const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
-let mediaResponse;
+let mediaResponse,nativeError;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -20,8 +20,12 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
     if(url.hostname==='api.telegram.org') {
       const method=url.pathname.split('/').at(-1),body=await request.json();
       methods.push({method,body});
+      if(['sendPhoto','sendVideo'].includes(method)&&nativeError) {
+        if(nativeError===503)return new Response(null,{status:503});
+        return Response.json({ok:false,error_code:nativeError,description:'Attachment rejected'});
+      }
       const result=method==='getMe'?{id:33,is_bot:true,username:'KkInstaFixBot'}:
-        method==='sendMessage'?{message_id:200+methods.length}:true;
+        ['sendMessage','sendPhoto','sendVideo'].includes(method)?{message_id:200+methods.length}:true;
       return Response.json({ok:true,result});
     }
     downloads.push(url.href);
@@ -35,7 +39,7 @@ async function post(text,chat=-456,extra={}) {
   const result=await request('/webhook','POST',{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':secret},
     {update_id:++id,message:{message_id:id,chat:{id:chat,type:'supergroup'},from:{id:45,first_name:'Alex'},text,...extra}});
   assert.equal(result.status,200);
-  return methods.find(entry=>entry.method==='sendMessage')?.body;
+  return methods.find(entry=>entry.method==='sendMessage'||(!nativeError&&['sendPhoto','sendVideo'].includes(entry.method)))?.body;
 }
 const file=(bytes,type,length=bytes.length)=>new Response(bytes,{headers:{'Content-Type':type,'Content-Length':String(length)}});
 const card=(field,url)=>new Response(`<meta property="og:title" content="Example post"><meta property="${field}" content="${url}">`,{headers:{'Content-Type':'text/html; charset=utf-8'}});
@@ -53,10 +57,12 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/test.mp4'):file(video,'video/mp4');
   const sent=await post(url);
   assert.deepEqual(downloads,['https://mbedfx.app/ig/reel/StoredVideo/','https://mbedfx.app/_media/test.mp4']);
-  assert.match(sent.text,/href="https:\/\/instagram\.com\/reel\/StoredVideo\/"/);
-  const saved=new URL(sent.link_preview_options.url);
-  assert.match(saved.pathname,/^\/saved\//);
-  assert.equal(sent.reply_markup.inline_keyboard[0][0].url,saved.href);
+  assert.match(sent.caption,/href="https:\/\/instagram\.com\/reel\/StoredVideo\/"/);
+  assert.equal(sent.supports_streaming,true);
+  const saved=new URL(sent.video.replace(/\/file$/,''));
+  assert.match(saved.pathname,/^\/saved\/daily\//);
+  const expires=Number(saved.pathname.split('/')[4]);
+  assert.ok(expires>Math.floor(Date.now()/1000)+86390&&expires<=Math.floor(Date.now()/1000)+86400);
   const html=await request(saved.pathname);
   assert.match(await html.text(),/property="og:video".*<video controls/s);
   const fetched=await request(saved.pathname+'/file');
@@ -67,13 +73,18 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   assert.equal(partial.headers.get('content-range'),'bytes 4-7/16');
   assert.deepEqual(new Uint8Array(await partial.arrayBuffer()),video.slice(4,8));
   const parts=saved.pathname.split('/');
-  parts[4]=(parts[4][0]==='0'?'1':'0')+parts[4].slice(1);
+  parts[5]=(parts[5][0]==='0'?'1':'0')+parts[5].slice(1);
   assert.equal((await request(parts.join('/')+'/file')).status,404);
   downloads.length=0;mediaResponse=undefined;
   const repeated=await post(url,-457);
-  assert.equal(repeated.link_preview_options.url,saved.href);
-  const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(-457).first();
-  await post('/repair',-457,{reply_to_message:{message_id:row.bot_msg_id}});
+  assert.equal(repeated.video,saved.href+'/file');
+  const archived=await db.prepare('SELECT bot_msg_id FROM message_originals WHERE chat_id=?').bind(-457).first();
+  const undo=await post('/undo',-457,{reply_to_message:{message_id:archived.bot_msg_id}});
+  assert.equal(undo.text,url);
+  const contextual=await post('Here is the video '+url,-464);
+  assert.equal(contextual.link_preview_options.url,saved.href);
+  const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(-464).first();
+  await post('/repair',-464,{reply_to_message:{message_id:row.bot_msg_id}});
   assert.equal(downloads.length,0);
   assert.equal(methods.find(({method})=>method==='editMessageText').body.link_preview_options.url,saved.href);
 });
@@ -83,9 +94,20 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   await reset();downloads.length=0;
   mediaResponse=u=>u.hostname==='fxtwitter.com'?card('og:image','https://pbs.twimg.com/media/example.jpg'):file(image,'image/jpeg');
   const sent=await post('https://x.com/a/status/12345',-458);
-  const pathname=new URL(sent.link_preview_options.url).pathname;
+  const pathname=new URL(sent.photo.replace(/\/file$/,'')).pathname;
   assert.match(await (await request(pathname)).text(),/property="og:image"/);
   assert.deepEqual(new Uint8Array(await (await request(pathname+'/file')).arrayBuffer()),image);
+  try {
+    nativeError=400;
+    const fallback=await post('https://x.com/a/status/12345',-465);
+    assert.equal(new URL(fallback.link_preview_options.url).pathname,pathname);
+    assert.ok(methods.some(({method})=>method==='sendPhoto'));
+  } finally {nativeError=undefined;}
+  try {
+    nativeError=503;
+    assert.equal(await post('https://x.com/a/status/12345',-466),undefined);
+    assert.deepEqual(methods.map(({method})=>method),['sendPhoto']);
+  } finally {nativeError=undefined;}
   assert.equal((await post('https://x.com/a/status/23456',-459)).link_preview_options.url,'https://vxtwitter.com/a/status/23456');
   assert.equal(downloads.length,2);
   await reset();downloads.length=0;

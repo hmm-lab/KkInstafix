@@ -4,7 +4,9 @@ import {hash,hex} from './security.js';
 
 const MAX_BYTES=12*1024*1024;
 const MAX_FILES=400;
-const RETENTION=7*86400;
+const RETENTION=86400;
+const LEGACY_RETENTION=7*86400;
+const KEY_PREFIX='daily/';
 const MEDIA_TYPES=new Set(['image/jpeg','image/png','image/webp','video/mp4']);
 const sources={instagram:'mbed',facebook:'cot',twitter:'fx'};
 const mediaPaths={
@@ -81,7 +83,7 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false}={}) {
     const item=identity(link);
     if(!item)return false;
     const {id,source}=item;
-    const cached=ctx.media.bucket,key=await hash(id),now=clock();
+    const cached=ctx.media.bucket,key=KEY_PREFIX+await hash(id),now=clock();
     let object=await cached.head(key);
     if(!object&&save&&await store.claimRecent('saved-media-write',0,'global',60,now)) {
       const listing=await cached.list({limit:MAX_FILES});
@@ -101,7 +103,8 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false}={}) {
     const expires=Number(object?.customMetadata?.expires);
     if(!Number.isSafeInteger(expires)||expires<=now||!MEDIA_TYPES.has(object?.httpMetadata?.contentType))return false;
     const signature=hex(await crypto.subtle.sign('HMAC',await signingKey(ctx.media.secret),message(key,expires)));
-    link.savedMedia={url:new URL(`/saved/${key}/${expires}/${signature}`,ctx.media.origin).href,expires};
+    link.savedMedia={url:new URL(`/saved/${key}/${expires}/${signature}`,ctx.media.origin).href,expires,
+      type:object.httpMetadata.contentType,size:object.size};
     return true;
   } catch {
     return false;
@@ -111,11 +114,11 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false}={}) {
 export async function serveSavedMedia(request,env) {
   if(!env.MEDIA_BUCKET||!env.CONFIG_KEY||!['GET','HEAD'].includes(request.method))return notFound();
   const url=new URL(request.url);
-  const segments=url.pathname.match(/^\/saved\/([a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})(\/file)?$/);
+  const segments=url.pathname.match(/^\/saved\/((?:daily\/)?[a-f0-9]{64})\/(\d{1,12})\/([a-f0-9]{64})(\/file)?$/);
   if(!segments)return notFound();
   const [,key,expires,signature,file]=segments;
   const seconds=Number(expires)-clock();
-  if(seconds<=0||seconds>RETENTION)return notFound();
+  if(seconds<=0||seconds>(key.startsWith(KEY_PREFIX)?RETENTION:LEGACY_RETENTION))return notFound();
   const bytes=Uint8Array.from(signature.match(/../g),b=>parseInt(b,16));
   try {
     if(!await crypto.subtle.verify('HMAC',await signingKey(env.CONFIG_KEY),bytes,message(key,expires)))return notFound();

@@ -153,14 +153,17 @@ async function rewrite(msg,update,store,tg,ctx) {
       } else html=h(plain);
     }
     const replyId=companion||msg.caption||update.edited_message||update.edited_channel_post?msg.message_id:msg.reply_to_message?.message_id;
+    const delivery={message_thread_id:msg.message_thread_id,reply_parameters:replyId?{message_id:replyId,allow_sending_without_reply:true}:undefined};
     await store.finishUpdate(update.update_id,'sending',stamp);
-    const delivered=await tg.deliver(chat,html,plain,{link_preview_options:preview,reply_markup:keyboard,
-      fallback_message:fallback,message_thread_id:msg.message_thread_id,reply_parameters:replyId?{message_id:replyId,allow_sending_without_reply:true}:undefined});
+    const saved=post.links[post.preview_index]?.savedMedia;
+    const bare=update.message?.text?.trim()===first.original&&post.links.length===1&&!protectedLinks&&!companion;
+    const native=bare&&saved?await tg.sendSavedMedia(chat,saved,html,delivery):null;
+    const delivered=native??await tg.deliver(chat,html,plain,{...delivery,link_preview_options:preview,reply_markup:keyboard,fallback_message:fallback});
     sent=true;ctx.sent=true;
     // Persist recoverable content before deletion; storage errors keep originals.
     await store.record(chat,delivered.message_id,first.raw??first.original,label,
       reservations.map(r=>r.platform).filter(Boolean),user,stamp,
-      {original:captureOriginal(msg),platform:first.platform,provider:first.previewKey??first.key,post:companion?null:post,source_id:msg.message_id});
+      {original:captureOriginal(msg),platform:first.platform,provider:first.previewKey??first.key,post:companion||native?null:post,source_id:msg.message_id});
     if(update.message?.text&&!companion) await tg.remove(chat,msg.message_id);
   } finally {
     if(!sent) {
