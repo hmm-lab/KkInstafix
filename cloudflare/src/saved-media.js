@@ -2,8 +2,10 @@ import {expectsVideo,openGraph,prefix,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
 import {hash,hex} from './security.js';
 
-const MAX_BYTES=12*1024*1024;
-const MAX_FILES=400;
+const MAX_IMAGE_BYTES=12*1024*1024;
+// Leave headroom under Telegram's 20 MB limit for videos fetched by URL.
+const MAX_VIDEO_BYTES=18*1024*1024;
+const MAX_FILES=266;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
@@ -63,7 +65,8 @@ async function download(source,platform,net) {
   const media=await get(url.href);
   const type=contentType(media),size=Number(media.headers.get('content-length'));
   if(media.status!==200||!media.body||!['','identity'].includes(media.headers.get('content-encoding')??'')||!MEDIA_TYPES.has(type)||
-    (video?type!=='video/mp4':!type.startsWith('image/'))||!Number.isSafeInteger(size)||size<=0||size>MAX_BYTES) {
+    (video?type!=='video/mp4':!type.startsWith('image/'))||!Number.isSafeInteger(size)||size<=0||
+    size>(video?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES)) {
     await media.body?.cancel();return null;
   }
   return {response:media,type,size,signal};
