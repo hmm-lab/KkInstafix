@@ -95,10 +95,12 @@ These features reuse existing D1 tables and per-invocation guards. Repair adds n
 ### Saved media
 
 With the `MEDIA_BUCKET` R2 binding, the bot prefers a saved version of a supported
-public Instagram, Facebook or X image or MP4. The bot may save a new file when
+public Instagram, Facebook, X or Reddit image or MP4. The bot may save a new file when
 reposting an eligible link or processing `/repair`. Inline searches and edits
 can reuse an existing copy. A standalone link can be delivered as a native
 Telegram photo or playable video with the cleaned source link in its caption.
+Newly saved media includes the available title and description in the attachment
+caption and on the saved preview page. Captions are shortened to fit Telegram.
 The bot retains the original for `/undo`. If Telegram definitively rejects the
 attachment, the bot uses the normal link preview. Links with surrounding text
 retain their existing layout and **Open saved copy** control when available.
@@ -107,7 +109,9 @@ posts a quiet progress reply in the same chat topic. It removes that reply after
 delivery, or updates it if Telegram never confirms delivery.
 
 The bot saves the selected link's first media file. Instagram carousel indices,
-spoiler links, unknown media hosts and redirects are skipped. The cache accepts
+spoiler links, unknown media hosts and unapproved redirects are skipped. Reddit
+comment links and text-only posts keep their normal previews. Reddit videos are
+saved when the verified renderer supplies a complete audio-and-video MP4. The cache accepts
 images up to 12 MiB and MP4s up to 18 MiB, with a 12-second download deadline.
 Telegram's direct photo delivery has
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.
