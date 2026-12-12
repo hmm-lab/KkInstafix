@@ -14,6 +14,7 @@ import {Telegram,TelegramError} from './telegram.js';
 import {command,callback} from './commands.js';
 import {readBounded,matchesSecret,hash,seal,unseal} from './security.js';
 import {SETUP_HTML} from './setup.js';
+import {preferSavedMedia,serveSavedMedia} from './saved-media.js';
 
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
   'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
@@ -59,7 +60,7 @@ async function activate(request,env,store) {
     return json({ok:true,username:me.username});
   } catch {return json({error:'Token verified, but Telegram could not connect the webhook. Try activating again.'},502);}
 }
-async function inline(query,tg,store) {
+async function inline(query,tg,store,ctx) {
   const source=query.query??'';
   if(!urls(source).length)return tg.call('answerInlineQuery',{inline_query_id:query.id,cache_time:1,is_personal:true,results:[{type:'article',id:'hint',title:'Paste a social link',input_message_content:{message_text:'Paste a link after the bot username.'}}]});
   const health=await store.health(),appearance=await store.appearance(query.from?.id??0);
@@ -71,19 +72,20 @@ async function inline(query,tg,store) {
   if(result.text.length>4096)return tg.call('answerInlineQuery',{inline_query_id:query.id,cache_time:1,is_personal:true,results:[{type:'article',id:'too-long',title:'Message is too long — shorten it first',input_message_content:{message_text:'This message exceeds Telegram’s limit. Shorten it and try again.',link_preview_options:{is_disabled:true}}}]});
   const previews=(result.allLinks??result.links).filter(candidate=>{try{return ['http:','https:'].includes(new URL(candidate.url).protocol);}catch{return false;}});
   if(!previews.length)previews.push({url:link,preview:link});
+  await preferSavedMedia(previews[0],ctx,store,tg.net);
   // Defaults for every link come first; alternatives never discard the rest of the message.
   const alternatives=[];
   for(const candidate of previews){
     if(candidate.platform)for(const key of Object.keys(PROVIDERS[candidate.platform].options)){
       if(key===candidate.previewKey||Object.hasOwn(PROVIDERS[candidate.platform].noauth_embed??{},key)||quarantined(health[candidate.platform]?.[key]))continue;
-      alternatives.push({...candidate,...fixedFor(trim(candidate.url)[0],candidate.platform,key),previewKey:key});
+      alternatives.push({...candidate,...fixedFor(trim(candidate.url)[0],candidate.platform,key),previewKey:key,savedMedia:undefined});
     }
     const music=musicLink(candidate.url);if(music)alternatives.push({...candidate,preview:music,previewKey:'music',music});
   }
   previews.push(...alternatives.slice(0,24-previews.length));
   return tg.call('answerInlineQuery',{inline_query_id:query.id,cache_time:10,is_personal:true,results:previews.map((candidate,index)=>({
-    type:'article',id:index===0?'fixed':`fixed-${index}`,title:candidate.music?'Listen on your music service':`${candidate.platform??new URL(candidate.url).hostname} · ${(candidate.previewKey??'original').toUpperCase()}`,description:candidate.url,
-    input_message_content:{message_text:candidate.music?result.text.replace(/https?:\/\/[^\s<>]+/gi,token=>{const [url,tail]=trim(token);return url===trim(candidate.url)[0]?candidate.music+tail:token;}):result.text,link_preview_options:{is_disabled:false,url:candidate.preview??candidate.url,show_above_text:true,prefer_large_media:appearance.preview_size!=='compact',prefer_small_media:appearance.preview_size==='compact'}},
+    type:'article',id:index===0?'fixed':`fixed-${index}`,title:candidate.music?'Listen on your music service':`${candidate.platform??new URL(candidate.url).hostname} · ${candidate.savedMedia?'Saved copy':(candidate.previewKey??'original').toUpperCase()}`,description:candidate.url,
+    input_message_content:{message_text:candidate.music?result.text.replace(/https?:\/\/[^\s<>]+/gi,token=>{const [url,tail]=trim(token);return url===trim(candidate.url)[0]?candidate.music+tail:token;}):result.text,link_preview_options:{is_disabled:false,url:(candidate.music?null:candidate.savedMedia?.url)??candidate.preview??candidate.url,show_above_text:true,prefer_large_media:appearance.preview_size!=='compact',prefer_small_media:appearance.preview_size==='compact'}},
   })).filter(article=>article.input_message_content.message_text.length<=4096)});
 }
 async function rewrite(msg,update,store,tg,ctx) {
@@ -124,7 +126,9 @@ async function rewrite(msg,update,store,tg,ctx) {
     let {html,plain,fallback,protectedLinks}=formatRepost({text:msg.text??msg.caption??'',
       entities:msg.text!==undefined?msg.entities:msg.caption_entities,
       plainText:result.text,links:result.links,label});
-    const post=await makePost(msg,result,label,null,settings),view=await postView(post,{html,plain,fallback,protectedLinks});
+    const post=await makePost(msg,result,label,null,settings);
+    if(!protectedLinks)await preferSavedMedia(post.links[post.preview_index],ctx,store,tg.net,{save:true});
+    const view=await postView(post,{html,plain,fallback,protectedLinks});
     const preview=view.preview;
     let keyboard=view.keyboard.inline_keyboard.length?view.keyboard:undefined;
     // A companion reply preserves the full original when expansion exceeds
@@ -210,6 +214,7 @@ const worker = {
     if(claim==='busy')return json({error:'Update is still processing'},503,{'Retry-After':'5'});
     if(claim==='duplicate')return json({ok:true,duplicate:true});
     const ctx={sent:false,updateId:update.update_id,operation_id:'update:'+update.update_id,budget:env.INVOCATION_BUDGET};
+    if(env.MEDIA_BUCKET&&env.CONFIG_KEY&&env.WEBHOOK_URL)ctx.media={bucket:env.MEDIA_BUCKET,secret:env.CONFIG_KEY,origin:env.WEBHOOK_URL};
     if (releaseNonce.test(env.RELEASE_DRILL??'') && String(update.message?.chat?.id)===String(env.RELEASE_CHAT_ID)) {
       ctx.releaseDrill={id:env.RELEASE_DRILL,build:build(env)};
     }
@@ -220,7 +225,7 @@ const worker = {
         await store.finishUpdate(update.update_id,'done',now());
         return json({ok:true});
       }
-      if(update.inline_query)await inline(update.inline_query,tg,store);
+      if(update.inline_query)await inline(update.inline_query,tg,store,ctx);
       else if(update.callback_query)await callback(update.callback_query,store,tg,ctx);
       else {
         const msg=update.message??update.edited_message??update.channel_post??update.edited_channel_post;
@@ -255,10 +260,12 @@ const worker = {
 export default {
   async fetch(request,env) {
     const {pathname} = new URL(request.url);
+    if(pathname.startsWith('/saved/'))return serveSavedMedia(request,env);
     if(request.method==='GET'&&pathname==='/setup')return new Response(SETUP_HTML,{headers:{...headers,'Content-Type':'text/html;charset=utf-8'}});
     if(request.method==='GET'&&['/','/health'].includes(pathname))return json({
       service:'KkInstafix',version:VERSION,build:build(env),hosting:'Cloudflare Workers + D1',providers_updated:PROVIDER_REVISION,
-      provider_options:Object.values(PROVIDERS).reduce((total,platform)=>total+Object.keys(platform.options).length,0)});
+      provider_options:Object.values(PROVIDERS).reduce((total,platform)=>total+Object.keys(platform.options).length,0),
+      ...(env.MEDIA_BUCKET?{saved_media:true}:{})});
     const protectedRequest = request.method === 'POST';
     if (protectedRequest) {
       if (pathname === '/webhook') {

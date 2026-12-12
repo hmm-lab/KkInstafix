@@ -41,7 +41,7 @@ export function expectsVideo(platform, raw) {
     (platform === 'tiktok' && /^\/@[^/]+\/video\/\d+(?:\/|$)/i.test(path));
 }
 
-async function prefix(stream,limit=8192) {
+export async function prefix(stream,limit=8192) {
   if(!stream)return {body:'',truncated:false};
   const reader=stream.getReader(),parts=[];let size=0;
   try {while(size<limit){const {done,value}=await reader.read();if(done)break;const part=value.subarray(0,limit-size);parts.push(part);size+=part.length;}
@@ -50,8 +50,7 @@ async function prefix(stream,limit=8192) {
   const data=new Uint8Array(size);let at=0;for(const p of parts){data.set(p,at);at+=p.length;}
   return {body:new TextDecoder().decode(data),truncated:size>=limit};
 }
-export function usableMetadata(body,type='text/html',requireVideo=false) {
-  if(mediaType.test(type))return !requireVideo||videoType.test(type);
+export function openGraph(body) {
   const values=Object.create(null);
   for(const tag of body.match(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)??[]) {
     const attrs=Object.create(null);
@@ -61,6 +60,11 @@ export function usableMetadata(body,type='text/html',requireVideo=false) {
     const key=(attrs.property||attrs.name||'').toLowerCase();
     if (attrs.content?.trim()) values[key] = attrs.content.trim();
   }
+  return values;
+}
+export function usableMetadata(body,type='text/html',requireVideo=false,values) {
+  if(mediaType.test(type))return !requireVideo||videoType.test(type);
+  values??=openGraph(body);
   const title=(values['og:title']||values['twitter:title']||'').trim();
   const description=(values['og:description']||values['twitter:description']||'').replace(/&#(?:0*39|x0*27);|&apos;|’/gi, "'");
   const video=values['og:video']||values['og:video:url']||values['og:video:secure_url']||values['twitter:player:stream'];

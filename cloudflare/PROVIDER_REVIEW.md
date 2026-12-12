@@ -325,3 +325,12 @@ embedded post. The cleanup rules now remove those referrers on X, Twitter and
 all configured X preview hosts. The offline sanitisation fixtures exercise
 every configured provider, including pasted proxy links and functional query
 parameters. Provider availability is checked separately.
+
+## Sources for saved previews
+
+The saved-media path starts with mBedFX for Instagram, Facecot for Facebook,
+and FxTwitter for X. Public samples returned media metadata on mBedFX's
+`/_media/`, Facecot's `/media/` and X's `pbs.twimg.com/media/` routes. The
+download policy also allows X's video CDN on its known clip paths. The bot
+checks the response MIME type and declared length, streams the complete file to
+R2, and skips generic error or thumbnail-only responses for known video URLs.

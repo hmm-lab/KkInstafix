@@ -5,6 +5,7 @@ import {browserDestination,fixedFor,processText,senderLabel,trim,stripTracking} 
 import {formatRepost,messageSource,messageLinks,linkIdentity} from './messages.js';
 import {eligibleAlternatives,quarantined} from './provider-policy.js';
 import {hash} from './security.js';
+import {preferSavedMedia} from './saved-media.js';
 
 const stamp=()=>Math.floor(Date.now()/1000);
 const backend=(p,k)=>PROVIDERS[p]?.noauth_embed?.[k]??k;
@@ -37,9 +38,11 @@ export async function postView(post,existingRender=null) {
   const original=post.original,text=original.text??original.caption??'',entities=original.entities??original.caption_entities??[];
   if(!post.links.length)return {html:entityHTML(text||'The original message is now empty.',entities),fallback:{text:text||'The original message is now empty.',entities},preview:{is_disabled:true},keyboard:{inline_keyboard:[]}};
   const selected=post.links[post.preview_index??0]??post.links[0];
+  const saved=selected.savedMedia?.expires>stamp()?selected.savedMedia:null;
   const rendered=existingRender??formatRepost({text,entities,plainText:text,links:post.links,selected,label:post.label});
   const keyboard={inline_keyboard:[]};
   if(!rendered.protectedLinks) {
+    if(saved)keyboard.inline_keyboard.push([{text:'Open saved copy',url:saved.url}]);
     if(post.links.length>1) {
       for(let i=0;i<post.links.length;i+=2)keyboard.inline_keyboard.push(post.links.slice(i,i+2).map((link,j)=>({
         text:`${i+j===post.preview_index?'✓ ':''}${i+j+1} · ${link.platform??new URL(link.url).hostname}`,
@@ -54,10 +57,10 @@ export async function postView(post,existingRender=null) {
       const position=backends.indexOf(active);
       const label=position>=0?`${active==='native'?'Native':active.toUpperCase()} · ${position+1}/${backends.length}`:
         active==='original'?'Original':'Provider retired';
-      keyboard.inline_keyboard.push([{text:`↻ Retry · ${label}`,callback_data:`e:${selected.platform}:${(idx+1)%keys.length}:${(await hash(linkIdentity(selected.url,selected.platform))).slice(0,12)}`}]);
+      keyboard.inline_keyboard.push([{text:`↻ Retry · ${saved?'Saved copy':label}`,callback_data:`e:${selected.platform}:${(idx+1)%keys.length}:${(await hash(linkIdentity(selected.url,selected.platform))).slice(0,12)}`}]);
     }
   }
-  return {...rendered,preview:rendered.protectedLinks?{is_disabled:true}:{is_disabled:false,url:selected.preview??selected.url,prefer_large_media:post.preview_size!=='compact',prefer_small_media:post.preview_size==='compact',show_above_text:true},keyboard};
+  return {...rendered,preview:rendered.protectedLinks?{is_disabled:true}:{is_disabled:false,url:saved?.url??selected.preview??selected.url,prefer_large_media:post.preview_size!=='compact',prefer_small_media:post.preview_size==='compact',show_above_text:true},keyboard};
 }
 export async function editPost(tg,chat,id,view) {
   const base={chat_id:chat,message_id:id,link_preview_options:view.preview,reply_markup:view.keyboard};
@@ -137,11 +140,16 @@ export async function postCallback(query,store,tg,ctx={}) {
       if(query.from?.id!==fresh.user_id&&!await tg.admin(chat,query.from?.id,msg.chat.type)){await answer('Only the original sender or a chat admin can choose the preview.');return true;}
       if(post.preview_index===Number(arg)){await answer('This link is already selected.');return true;}
       post.preview_index=Number(arg);sanitisePost(post);
+      await preferSavedMedia(post.links[post.preview_index],ctx,store,tg.net);
     } else if(kind==='a') {
       const link=post.links[post.preview_index??0];
       if(!link?.platform){await answer('This link has no alternative preview providers.');return true;}
       if(!await store.claimRecent('repair',chat,String(query.from?.id??0),30,stamp())){await answer('Wait 30 seconds before another repair in this chat.');return true;}
       sanitisePost(post);
+      if(await preferSavedMedia(link,ctx,store,tg.net,{save:true})) {
+        await applyOperation(await store.prepareOperation(opid,chat,msg.message_id,post,'callback'),store,tg,ctx);
+        await answer('Preview updated using a saved copy.');return true;
+      }
       const platform = link.platform;
       const health = await store.health();
       const active = link.previewKey ?? backend(platform, link.key);
@@ -187,6 +195,7 @@ export async function postCallback(query,store,tg,ctx={}) {
         post.tried[identity(link)]=[...new Set([...(post.tried[identity(link)]??[]),config.default])];
       }
       const preview=new URL(link.preview??link.url);preview.searchParams.set('_kk_refresh',(await hash(opid)).slice(0,12));link.preview=preview.href;
+      if(await preferSavedMedia(link,ctx,store,tg.net))link.savedMedia.url+='?_kk_refresh='+preview.searchParams.get('_kk_refresh');
     } else {
       const link=post.links[post.preview_index??0],p=arg,fingerprint=query.data.split(':')[3];
       if(!link?.platform||link.platform!==p||(fingerprint&&(await hash(linkIdentity(link.url,p))).slice(0,12)!==fingerprint&&(await hash(linkIdentity(link.url,p,false))).slice(0,12)!==fingerprint)) {
@@ -204,6 +213,7 @@ export async function postCallback(query,store,tg,ctx={}) {
       }
       const fixed=fixedFor(link.url,p,selected);
       if(!link.browserKey)link.url=fixed.url;
+      delete link.savedMedia;
       link.preview=fixed.preview;link.previewKey=backend(p,selected);link.key=selected;
       delete link.repairAfter;
       post.tried[identity(link)]=[...new Set([...tried,link.previewKey])];
@@ -245,7 +255,10 @@ export async function syncEdit(msg,row,store,tg,state,ctx) {
       const old=previous.links.find(l=>l.platform===link.platform&&l.url===trim(link.url)[0]);
       if(old&&link.platform&&old.previewKey!=='original'&&!quarantined(state.health[link.platform]?.[old.previewKey])){const fixed=fixedFor(link.url,link.platform,old.key);link.preview=fixed.preview;link.key=old.key;link.previewKey=old.previewKey;}
     }
-    const post=await makePost(msg,result,state.settings.attribution===0?'':senderLabel(msg.from,state.settings.sender_mode),previous,state.settings),view=await postView(post);
+    const post=await makePost(msg,result,state.settings.attribution===0?'':senderLabel(msg.from,state.settings.sender_mode),previous,state.settings);
+    const original=post.original,text=original.text??original.caption??'',entities=original.entities??original.caption_entities??[];
+    if(!hasProtectedLinks(text,entities,messageLinks(text,entities)))await preferSavedMedia(post.links[post.preview_index],ctx,store,tg.net);
+    const view=await postView(post);
     if(post.revision===previous.revision){previous.edit_date=Math.max(previous.edit_date??0,msg.edit_date??0);await store.savePost(msg.chat.id,row.bot_msg_id,msg.message_id,row.user_id,previous,fresh.ts);return;}
     if((view.fallback?.text.length??0)>4096)return editLimitNotice(msg,store,tg,'This edit exceeds Telegram’s message limit.',ctx);
     await applyOperation(await store.prepareOperation(ctx.operation_id,msg.chat.id,row.bot_msg_id,post,'source'),store,tg,ctx);

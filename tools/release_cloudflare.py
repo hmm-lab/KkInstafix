@@ -108,6 +108,8 @@ def validate_config(config):
         raise ReleaseError('Invalid Cloudflare account or Worker name')
     if not re.fullmatch(r'[0-9a-f-]{36}', config['database_id']) or len(config['cron'].split()) != 5:
         raise ReleaseError('Invalid D1 database ID or cron schedule')
+    if 'media_bucket' in config and not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,62}[a-z0-9]', config['media_bucket']):
+        raise ReleaseError('Invalid R2 media bucket name')
 
 
 def metadata(config, build, *, keep_setup=False, drill=None):
@@ -116,6 +118,8 @@ def metadata(config, build, *, keep_setup=False, drill=None):
     bindings = [{'type': 'inherit', 'name': name} for name in inherited]
     if drill:
         bindings.append({'type': 'plain_text', 'name': 'RELEASE_DRILL', 'text': drill})
+    if config.get('media_bucket'):
+        bindings.append({'type': 'r2_bucket', 'name': 'MEDIA_BUCKET', 'bucket_name': config['media_bucket']})
     return {'main_module': 'worker.js', 'compatibility_date': config['compatibility_date'],
             'usage_model': config['usage_model'],
             'bindings': [{'type': 'd1', 'name': 'DB', 'database_id': config['database_id']},
@@ -291,6 +295,8 @@ def main():
             raise ReleaseError('Staging must use its own Worker, URL and D1 database')
         if config['compatibility_date'] != production['compatibility_date']:
             raise ReleaseError('Staging must use the production compatibility date')
+        if config.get('media_bucket') and config['media_bucket'] == production.get('media_bucket'):
+            raise ReleaseError('Staging must use its own R2 media bucket')
     validate_config(config)
     version = re.search(r"VERSION='([^']+)'", (CLOUDFLARE / 'src/version.js').read_text())[1]
     migrations = sorted((CLOUDFLARE / 'migrations').glob('*.sql'))

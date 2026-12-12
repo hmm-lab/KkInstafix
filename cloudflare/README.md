@@ -92,6 +92,27 @@ providers.
 
 These features reuse existing D1 tables and per-invocation guards. Repair adds no background polling, inline alternatives add no provider requests, and music sharing builds redirect links locally. The feature commands are specific to the Cloudflare runtime; the Python rollback runtime shares the provider catalogue and photo-path restriction.
 
+### Saved media
+
+With the `MEDIA_BUCKET` R2 binding, the bot prefers a saved version of a supported
+public Instagram, Facebook or X image or MP4. The bot may save a new file when
+reposting an eligible link or processing `/repair`. Inline searches and edits
+can reuse an existing copy. Cached previews retain the original click-through
+and provide an **Open saved copy** button. Telegram decides when it renders a
+video preview. The saved page also offers browser playback from the stored file.
+
+The bot saves the selected link's first media file. Instagram carousel indices,
+spoiler links, unknown media hosts, redirects and files over 12 MiB are skipped.
+The dedicated private Standard bucket expires objects after seven days. The bot
+allows one acquisition attempt per minute across all chats and at most 400
+files in the bucket, for a maximum just over 5.0 GB of stored media. Signed URLs
+expire with the file and can be used by anyone who has the link until then.
+
+Set `media_bucket` in the deployment config to bind the dedicated bucket.
+Configure the seven-day deletion lifecycle before enabling the binding and use
+a separate bucket for staging. A version without the R2 binding can run the bot
+with the normal preview providers. The feature uses the existing D1 schema.
+
 ## Free-tier safeguards in 2.3.1
 
 Cloudflare's documented Free allowances (checked 15 November 2026) include 100,000
