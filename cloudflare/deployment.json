@@ -4,6 +4,7 @@
   "url": "https://kkinstafix.legend-mysterio.workers.dev",
   "database_id": "645ac61c-40da-4846-b1ba-d9461abb579e",
   "database_name": "kkinstafix",
+  "media_bucket": "kkinstafix-media",
   "compatibility_date": "2026-11-15",
   "usage_model": "standard",
   "cron": "17 * * * *",

@@ -227,7 +227,8 @@ def test_release_multipart_preserves_required_bindings_and_attests_to_build():
     meta = release.metadata(CONFIG, BUILD)
     assert {b['name'] for b in meta['bindings'] if b['type'] == 'inherit'} == {
         'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
-    assert {b['type'] for b in meta['bindings']} == {'d1', 'inherit', 'plain_text'}
+    assert {b['type'] for b in meta['bindings']} == {'d1', 'inherit', 'plain_text', 'r2_bucket'}
+    assert {'type': 'r2_bucket', 'name': 'MEDIA_BUCKET', 'bucket_name': CONFIG['media_bucket']} in meta['bindings']
     assert 'limits' not in meta
     assert meta['usage_model'] == 'standard'
     body, kind = release.upload_body(CONFIG, 'export default {};', BUILD)
