@@ -5,6 +5,7 @@ import {hash,hex} from './security.js';
 const MAX_IMAGE_BYTES=12*1024*1024;
 // Leave headroom under Telegram's 20 MB limit for videos fetched by URL.
 const MAX_VIDEO_BYTES=18*1024*1024;
+const DOWNLOAD_TIMEOUT_MS=12000;
 const MAX_FILES=266;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
@@ -49,7 +50,7 @@ function approvedMedia(raw,base) {
 
 async function download(source,platform,net) {
   const target=fixedFor(source,platform,sources[platform]).preview;
-  const signal=AbortSignal.timeout(5000);
+  const signal=AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   const get=url=>net(url,{redirect:'manual',signal,headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
   const card=await get(target);
   if(card.status!==200||contentType(card)!=='text/html') {await card.body?.cancel();return null;}
