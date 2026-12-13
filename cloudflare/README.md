@@ -112,13 +112,13 @@ The bot saves the selected link's first media file. Instagram carousel indices,
 spoiler links, unknown media hosts and unapproved redirects are skipped. Reddit
 comment links and text-only posts keep their normal previews. Reddit videos are
 saved when the verified renderer supplies a complete audio-and-video MP4. The cache accepts
-images up to 12 MiB and MP4s up to 18 MiB, with a 12-second download deadline.
-Telegram's direct photo delivery has
+images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
+Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's direct photo delivery has
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
-allows one acquisition attempt per minute across all chats and at most 266
-files in the bucket, for a maximum just over 5.0 GB of stored media. Signed URLs
+allows one acquisition attempt per minute across all chats and at most 119
+files in the bucket, for a maximum of about 5 GB of stored media. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
 
 Set `media_bucket` in the deployment config to bind the dedicated bucket.

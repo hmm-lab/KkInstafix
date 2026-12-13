@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stream saved videos above Telegram's URL-fetch limit as native uploads. Accept MP4s up to 40 MiB, including the reported 22 MB Instagram Reel, within the existing storage budget.
 - Accept MP4s up to 18 MiB for saved Telegram attachments, covering the reported 14.6 MB Instagram Reel. Keep the cache at about 5 GB by lowering the file-count limit.
 - Remove X embed referrers from shared links and preview providers. Preserve the original encoding and order of other query fields during tracking removal, including when retrying a preview.
 - Require video evidence when repairing Facebook video links and reject generic missing-post cards from the new providers.
