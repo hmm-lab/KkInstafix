@@ -19,7 +19,14 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
   outboundService:async request=>{
     const url=new URL(request.url);
     if(url.hostname==='api.telegram.org') {
-      const method=url.pathname.split('/').at(-1),body=await request.json();
+      const method=url.pathname.split('/').at(-1);
+      let body;
+      if(request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+        const form=await request.formData(),attachment=form.get('video');
+        body={caption:form.get('caption'),chat_id:form.get('chat_id'),parse_mode:form.get('parse_mode'),
+          supports_streaming:form.get('supports_streaming'),upload:{name:attachment.name,size:attachment.size,type:attachment.type,
+            prefix:[...new Uint8Array(await attachment.slice(0,16).arrayBuffer())],last:[...new Uint8Array(await attachment.slice(-1).arrayBuffer())]}};
+      } else body=await request.json();
       const call={method,body};
       methods.push(call);
       const messageId=200+methods.length;
@@ -128,7 +135,7 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   assert.equal(downloads.length,2);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/oversized.mp4'):
-    file(video,'video/mp4',18*1024*1024+1);
+    file(video,'video/mp4',40*1024*1024+1);
   assert.equal((await post('https://instagram.com/reel/Oversized/',-463)).link_preview_options.url,'https://ig.embeds.now/reel/Oversized/');
   assert.equal(downloads.length,2);
   await reset();downloads.length=0;
@@ -153,6 +160,23 @@ test('a Reel matching the reported 14.6 MB file size is saved and sent as a Tele
     assert.equal(tail.status,206);
     assert.equal(tail.headers.get('content-range'),'bytes 14570671-14570686/14570687');
     await tail.arrayBuffer();
+  } finally {mediaResponse=undefined;}
+});
+
+test('a 22 MB Reel is streamed as a native multipart upload with its caption',async()=>{
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  const bytes=new Uint8Array(22022143);
+  bytes.set(video);bytes[bytes.length-1]=19;
+  mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/large.mp4'):file(bytes,'video/mp4');
+  try {
+    const sent=await post('https://instagram.com/reel/DgvA7Vbhc6P/',-475);
+    assert.equal(sent.chat_id,'-475');
+    assert.equal(sent.supports_streaming,'true');
+    assert.equal(sent.parse_mode,'HTML');
+    assert.match(sent.caption,/Example post\n\n.*href="https:\/\/instagram\.com\/reel\/DgvA7Vbhc6P\/"/);
+    assert.deepEqual(sent.upload,{name:'video.mp4',size:bytes.length,type:'video/mp4',prefix:[...video],last:[19]});
+    assert.ok(!methods.some(({method})=>method==='sendMessage'));
+    assert.ok(methods.some(({method})=>method==='deleteMessage'));
   } finally {mediaResponse=undefined;}
 });
 

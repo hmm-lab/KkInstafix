@@ -3,12 +3,12 @@ import {fixedFor,trim,escapeHTML} from './links.js';
 import {hash,hex} from './security.js';
 
 const MAX_IMAGE_BYTES=12*1024*1024;
-// Leave headroom under Telegram's 20 MB limit for videos fetched by URL.
-const MAX_VIDEO_BYTES=18*1024*1024;
-const DOWNLOAD_TIMEOUT_MS=12000;
+// Leave headroom under Telegram's 50 MB multipart upload limit.
+const MAX_VIDEO_BYTES=40*1024*1024;
+const DOWNLOAD_TIMEOUT_MS=26000;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
 const REDDIT_RENDERER='ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws';
-const MAX_FILES=266;
+const MAX_FILES=119;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
@@ -187,7 +187,7 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false}={}) {
     const expires=Number(object?.customMetadata?.expires);
     if(!Number.isSafeInteger(expires)||expires<=now||!MEDIA_TYPES.has(object?.httpMetadata?.contentType))return false;
     const signature=hex(await crypto.subtle.sign('HMAC',await signingKey(ctx.media.secret),message(key,expires)));
-    link.savedMedia={url:new URL(`/saved/${key}/${expires}/${signature}`,ctx.media.origin).href,expires,
+    link.savedMedia={key,url:new URL(`/saved/${key}/${expires}/${signature}`,ctx.media.origin).href,expires,
       type:object.httpMetadata.contentType,size:object.size,context:decodeContext(object.customMetadata.context)};
     return true;
   } catch {

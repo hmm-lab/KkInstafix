@@ -162,7 +162,8 @@ async function rewrite(msg,update,store,tg,ctx) {
     await store.finishUpdate(update.update_id,'sending',stamp);
     const saved=selected?.savedMedia;
     const bare=update.message?.text?.trim()===first.original&&post.links.length===1&&!protectedLinks&&!companion;
-    const native=bare&&saved?await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,(fallback?.text??plain).length),delivery):null;
+    const native=bare&&saved?await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,(fallback?.text??plain).length),delivery,
+      key=>ctx.media.bucket.get(key)):null;
     const delivered=native??await tg.deliver(chat,html,plain,{...delivery,link_preview_options:preview,reply_markup:keyboard,fallback_message:fallback});
     sent=true;ctx.sent=true;
     // Persist recoverable content before deletion; storage errors keep originals.
