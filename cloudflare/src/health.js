@@ -38,7 +38,7 @@ export function expectsVideo(platform, raw) {
   return (platform === 'instagram' && /^\/(?:[^/]+\/)?(?:reels?|tv)\/[^/]+/i.test(path)) ||
     (platform === 'facebook' && (/^\/(?:[^/]+\/)?(?:reels?|videos)\/[^/]+|^\/share\/[rv]\/[^/]+/i.test(path) ||
       (/^\/watch\/?$/i.test(path) && !!url.searchParams.get('v')))) ||
-    (platform === 'tiktok' && /^\/@[^/]+\/video\/\d+(?:\/|$)/i.test(path));
+    (platform === 'tiktok' && /^\/@[^/]*\/video\/\d+(?:\/|$)/i.test(path));
 }
 
 export async function prefix(stream,limit=8192) {
@@ -50,7 +50,7 @@ export async function prefix(stream,limit=8192) {
   const data=new Uint8Array(size);let at=0;for(const p of parts){data.set(p,at);at+=p.length;}
   return {body:new TextDecoder().decode(data),truncated:size>=limit};
 }
-export function openGraph(body) {
+export function openGraph(body, images) {
   const values=Object.create(null);
   for(const tag of body.match(/<meta\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)??[]) {
     const attrs=Object.create(null);
@@ -58,7 +58,10 @@ export function openGraph(body) {
       attrs[name.toLowerCase()] = doubleQuoted ?? singleQuoted ?? unquoted;
     }
     const key=(attrs.property||attrs.name||'').toLowerCase();
-    if (attrs.content?.trim()) values[key] = attrs.content.trim();
+    const value=attrs.content?.trim();
+    if (!value) continue;
+    values[key] = value;
+    if (images && key==='og:image' && images.length<4) images.push(value);
   }
   return values;
 }

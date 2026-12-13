@@ -99,3 +99,7 @@ CREATE TABLE IF NOT EXISTS backup_restore_receipts (update_id INTEGER PRIMARY KE
 CREATE INDEX IF NOT EXISTS idx_backup_restore_receipts_ts ON backup_restore_receipts(ts);
 CREATE TABLE IF NOT EXISTS release_checks (nonce TEXT PRIMARY KEY, build TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_release_checks_ts ON release_checks(ts);
+
+CREATE TABLE IF NOT EXISTS chat_recovery_sync (chat_id INTEGER PRIMARY KEY, days INTEGER NOT NULL DEFAULT 7, checked_until INTEGER NOT NULL DEFAULT 0, override_days INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS telegram_media_ids (media_key TEXT PRIMARY KEY, expires INTEGER NOT NULL, ids TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_telegram_media_ids_expiry ON telegram_media_ids(expires);

@@ -5,7 +5,7 @@ import {browserDestination,fixedFor,processText,senderLabel,trim,stripTracking} 
 import {formatRepost,messageSource,messageLinks,linkIdentity} from './messages.js';
 import {eligibleAlternatives,quarantined} from './provider-policy.js';
 import {hash} from './security.js';
-import {preferSavedMedia} from './saved-media.js';
+import {alternateTikTok,mediaStatusText,preferSavedMedia} from './saved-media.js';
 
 const stamp=()=>Math.floor(Date.now()/1000);
 const backend=(p,k)=>PROVIDERS[p]?.noauth_embed?.[k]??k;
@@ -43,6 +43,15 @@ export async function postView(post,existingRender=null) {
   const keyboard={inline_keyboard:[]};
   if(!rendered.protectedLinks) {
     if(saved)keyboard.inline_keyboard.push([{text:'Open saved copy',url:saved.url}]);
+    const status=mediaStatusText(selected.mediaStatus);
+    if(status&&rendered.fallback?.text.length+status.length+2<=4096) {
+      rendered.html+='\n\n<i>'+status+'</i>';
+      rendered.plain+='\n\n'+status;
+      rendered.fallback={...rendered.fallback,text:rendered.fallback.text+'\n\n'+status};
+    }
+    if(!saved&&status&&expectsVideo(selected.platform,selected.url)) {
+      keyboard.inline_keyboard.push([{text:'Retry video',callback_data:'a:media'}]);
+    }
     if(post.links.length>1) {
       for(let i=0;i<post.links.length;i+=2)keyboard.inline_keyboard.push(post.links.slice(i,i+2).map((link,j)=>({
         text:`${i+j===post.preview_index?'✓ ':''}${i+j+1} · ${link.platform??new URL(link.url).hostname}`,
@@ -59,6 +68,8 @@ export async function postView(post,existingRender=null) {
         active==='original'?'Original':'Provider retired';
       keyboard.inline_keyboard.push([{text:`↻ Retry · ${saved?'Saved copy':label}`,callback_data:`e:${selected.platform}:${(idx+1)%keys.length}:${(await hash(linkIdentity(selected.url,selected.platform))).slice(0,12)}`}]);
     }
+    const alternative=alternateTikTok(selected);
+    if(alternative)keyboard.inline_keyboard.push([{text:'Open alternate TikTok',url:alternative}]);
   }
   return {...rendered,preview:rendered.protectedLinks?{is_disabled:true}:{is_disabled:false,url:saved?.url??selected.preview??selected.url,prefer_large_media:post.preview_size!=='compact',prefer_small_media:post.preview_size==='compact',show_above_text:true},keyboard};
 }
@@ -146,9 +157,14 @@ export async function postCallback(query,store,tg,ctx={}) {
       if(!link?.platform){await answer('This link has no alternative preview providers.');return true;}
       if(!await store.claimRecent('repair',chat,String(query.from?.id??0),30,stamp())){await answer('Wait 30 seconds before another repair in this chat.');return true;}
       sanitisePost(post);
-      if(await preferSavedMedia(link,ctx,store,tg.net,{save:true})) {
+      const preference=await store.stmt('SELECT provider_fallback FROM chat_settings WHERE chat_id=?',chat).first();
+      if(await preferSavedMedia(link,ctx,store,tg.net,{save:true,fallback:preference?.provider_fallback!==0})) {
         await applyOperation(await store.prepareOperation(opid,chat,msg.message_id,post,'callback'),store,tg,ctx);
-        await answer('Preview updated using a saved copy.');return true;
+        await answer('Saved copy ready. Use Open saved copy to play it.');return true;
+      }
+      if(arg==='media') {
+        await applyOperation(await store.prepareOperation(opid,chat,msg.message_id,post,'callback'),store,tg,ctx);
+        await answer(mediaStatusText(link.mediaStatus)??'A saved video is unavailable.');return true;
       }
       const platform = link.platform;
       const health = await store.health();

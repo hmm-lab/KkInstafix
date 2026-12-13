@@ -10,6 +10,8 @@ export function validSetting(key,value) {
 }
 export const APPEARANCE=Object.freeze({attribution:1,preview_size:'large'});
 export function validAppearance(key,value) {return key==='attribution'?[0,1].includes(value):key==='preview_size'&&['compact','large'].includes(value);}
+const recoveryDays=`COALESCE((SELECT COALESCE(NULLIF(override_days,0),days)
+  FROM chat_recovery_sync WHERE chat_id=target.chat_id),7)`;
 export class Store {
   constructor(db,cache=null) { this.db=db;this.cache=cache; }
   stmt(sql,...params) { return this.db.prepare(sql).bind(...params); }
@@ -19,13 +21,19 @@ export class Store {
       this.stmt('SELECT * FROM chat_settings WHERE chat_id=?',chat),
       this.stmt('SELECT chat_id,key,value FROM user_settings WHERE user_id=? AND chat_id IN (0,?) ORDER BY CASE WHEN chat_id=0 THEN 0 ELSE 1 END',user,chat),
       this.stmt("SELECT platform,provider,NULL AS enabled,'provider' AS kind FROM provider_settings WHERE chat_id=? UNION ALL SELECT platform,NULL,enabled,'override' FROM platform_overrides WHERE chat_id=?",chat,chat),
-      this.stmt('SELECT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?) AS optout,EXISTS(SELECT 1 FROM blocked_users WHERE chat_id=? AND user_id=?) AS muted',chat,user,chat,user),
+      this.stmt(`SELECT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?) AS optout,
+        EXISTS(SELECT 1 FROM blocked_users WHERE chat_id=? AND user_id=?) AS muted,
+        days AS recovery_days, override_days AS recovery_override, checked_until AS recovery_checked_until
+        FROM (SELECT 1) LEFT JOIN chat_recovery_sync ON chat_id=?`,chat,user,chat,user,chat),
     ]);
     const result={...DEFAULTS,...settings.results[0],...APPEARANCE};
     for(const row of users.results) {const value=['sender_mode','caption_style','preview_size'].includes(row.key)?row.value:Number(row.value);if(validAppearance(row.key,value)||(row.chat_id===chat&&validSetting(row.key,value)))result[row.key]=value;}
     return {settings:result,choices:Object.fromEntries(mappings.results.filter(r=>r.kind==='provider'&&PROVIDERS[r.platform]?.options[r.provider]).map(r=>[r.platform,r.provider])),
       overrides:Object.fromEntries(mappings.results.filter(r=>r.kind==='override').map(r=>[r.platform,r.enabled])),
-      optout:!!flags.results[0]?.optout,muted:!!flags.results[0]?.muted,health:includeHealth?await this.health():{}};
+      optout:!!flags.results[0]?.optout,muted:!!flags.results[0]?.muted,
+      recoveryDays:flags.results[0]?.recovery_override||flags.results[0]?.recovery_days||7,
+      recoveryOverride:flags.results[0]?.recovery_override??0,
+      recoveryCheckedUntil:flags.results[0]?.recovery_checked_until??0,health:includeHealth?await this.health():{}};
   }
   async appearance(user) {
     const rows=await this.stmt('SELECT key,value FROM user_settings WHERE user_id=? AND chat_id=0',user).all(),result={...APPEARANCE};
@@ -67,17 +75,49 @@ export class Store {
   }
   async record(chat,id,raw,sender,platforms,user,now,details=null) {
     const stmts=[this.stmt('INSERT OR REPLACE INTO rewritten_messages VALUES(?,?,?,?,?)',chat,id,raw,sender,now)];
-    if(details)stmts.push(this.stmt('INSERT OR REPLACE INTO message_originals VALUES(?,?,?,?,?,?)',chat,id,JSON.stringify(details.original),details.platform??null,details.provider??null,now));
+    if(details) {
+      const original=JSON.stringify(details.original);
+      for(const message of [id,...(details.albumIds??[])])stmts.push(this.stmt(
+        'INSERT OR REPLACE INTO message_originals VALUES(?,?,?,?,?,?)',chat,message,original,details.platform??null,details.provider??null,now));
+    }
     if(details?.post)stmts.push(this.stmt('INSERT INTO post_controls(chat_id,bot_msg_id,source_msg_id,user_id,state_json,ts) VALUES(?,?,?,?,?,?)',chat,id,details.source_id,user,JSON.stringify(details.post),now));
     for (const p of platforms) stmts.push(this.stmt(`INSERT INTO chat_stats VALUES(?,?,?,1,?)
       ON CONFLICT(chat_id,platform,sender_id) DO UPDATE SET count=count+1,last_ts=excluded.last_ts`,chat,p,user,now));
     await this.db.batch(stmts);
   }
-  async rewrite(chat,id) {return this.stmt('SELECT * FROM rewritten_messages WHERE chat_id=? AND bot_msg_id=?',chat,id).first();}
-  async original(chat,id) {return this.stmt('SELECT * FROM message_originals WHERE chat_id=? AND bot_msg_id=?',chat,id).first();}
+  async recoveryRecord(table,field,chat,id) {
+    return this.stmt(`SELECT * FROM ${table} AS target WHERE chat_id=? AND ${field}=? AND ts>?-86400*${recoveryDays}`,
+      chat,id,Math.floor(Date.now()/1000)).first();
+  }
+  async rewrite(chat,id) {return this.recoveryRecord('rewritten_messages','bot_msg_id',chat,id);}
+  async original(chat,id) {return this.recoveryRecord('message_originals','bot_msg_id',chat,id);}
   async updateProvider(chat,id,provider) {await this.stmt('UPDATE message_originals SET provider=? WHERE chat_id=? AND bot_msg_id=?',provider,chat,id).run();}
-  async post(chat,id) {return this.stmt('SELECT * FROM post_controls WHERE chat_id=? AND bot_msg_id=? AND ts>?',chat,id,Math.floor(Date.now()/1000)-7*86400).first();}
-  async sourcePost(chat,id) {return this.stmt('SELECT * FROM post_controls WHERE chat_id=? AND source_msg_id=? AND ts>?',chat,id,Math.floor(Date.now()/1000)-7*86400).first();}
+  async post(chat,id) {return this.recoveryRecord('post_controls','bot_msg_id',chat,id);}
+  async sourcePost(chat,id) {return this.recoveryRecord('post_controls','source_msg_id',chat,id);}
+  async claimRecoveryCheck(chat,now) {
+    return !!await this.stmt(`INSERT INTO chat_recovery_sync(chat_id,checked_until) VALUES(?,?)
+      ON CONFLICT(chat_id) DO UPDATE SET checked_until=excluded.checked_until WHERE checked_until<=? RETURNING chat_id`,
+      chat,now+3600,now).first();
+  }
+  async rememberRecovery(chat,seconds,now) {
+    const days=seconds>0&&seconds<=86400?1:7;
+    await this.stmt(`INSERT INTO chat_recovery_sync(chat_id,days,checked_until) VALUES(?,?,?) ON CONFLICT(chat_id) DO UPDATE
+      SET days=excluded.days,checked_until=excluded.checked_until`,chat,days,now+43200).run();
+  }
+  recoveryPreference(chat,days) {
+    return this.stmt(`INSERT INTO chat_recovery_sync(chat_id,override_days) VALUES(?,?)
+      ON CONFLICT(chat_id) DO UPDATE SET override_days=excluded.override_days`,chat,days);
+  }
+  async telegramMediaIds(key,expires) {
+    const row=await this.stmt('SELECT ids FROM telegram_media_ids WHERE media_key=? AND expires=?',key,expires).first();
+    return row?JSON.parse(row.ids):null;
+  }
+  async rememberTelegramMedia(key,expires,ids) {
+    await this.stmt('INSERT OR REPLACE INTO telegram_media_ids VALUES(?,?,?)',key,expires,JSON.stringify(ids)).run();
+  }
+  async forgetTelegramMedia(key,expires) {
+    await this.stmt('DELETE FROM telegram_media_ids WHERE media_key=? AND expires=?',key,expires).run();
+  }
   async savePost(chat,id,source,user,post,ts) {await this.stmt(`INSERT INTO post_controls(chat_id,bot_msg_id,source_msg_id,user_id,state_json,ts) VALUES(?,?,?,?,?,?) ON CONFLICT(chat_id,bot_msg_id) DO UPDATE SET state_json=excluded.state_json,ts=excluded.ts`,chat,id,source,user,JSON.stringify(post),ts).run();}
   async lockPost(chat,id,now) {return !!await this.stmt('UPDATE post_controls SET lock_until=? WHERE chat_id=? AND bot_msg_id=? AND lock_until<=? RETURNING bot_msg_id',now+60,chat,id,now).first();}
   async unlockPost(chat,id) {await this.stmt('UPDATE post_controls SET lock_until=0 WHERE chat_id=? AND bot_msg_id=?',chat,id).run();}
@@ -107,29 +147,34 @@ export class Store {
   }
   async export(chat) {
     const names=['chat_settings','provider_settings','blocked_users','platform_overrides','optout_users','user_settings'];
-    const data=await this.db.batch(names.map(n=>this.stmt(`SELECT * FROM ${n} WHERE chat_id=?`,chat)));
+    const data=await this.db.batch([...names.map(n=>this.stmt(`SELECT * FROM ${n} WHERE chat_id=?`,chat)),
+      this.stmt('SELECT override_days FROM chat_recovery_sync WHERE chat_id=?',chat)]);
     const {chat_id: _chatId, ...settings} = data[0].results[0] ?? {};
     return {version:1,chat_id:chat,settings:{...DEFAULTS,...settings},
       providers:Object.fromEntries(data[1].results.map(r=>[r.platform,r.provider])),
       muted_users:data[2].results.map(r=>r.user_id),
       platform_overrides:Object.fromEntries(data[3].results.map(r=>[r.platform,r.enabled])),
-      optout_users:data[4].results.map(r=>r.user_id),user_settings:data[5].results};
+      optout_users:data[4].results.map(r=>r.user_id),user_settings:data[5].results,
+      recovery_retention:data[6].results[0]?.override_days??0};
   }
   async cleanup(now) {
     // Each delete is bounded; indexed retention predicates avoid large hourly write bursts.
-    const expired=(table,condition,...params)=>this.stmt(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${condition} LIMIT 250)`,...params);
+    const expired=(table,condition,...params)=>this.stmt(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} AS target WHERE ${condition} LIMIT 250)`,...params);
+    const expiredRecovery=table=>expired(table,`ts<? OR (ts<? AND ${recoveryDays}=1)`,now-7*86400,now-86400);
     await this.db.batch([
       expired('deliveries','ts<?',now-7*86400),
       expired('recent_events','ts<?',now-3600),
       expired('rate_events','ts<?',now-3600),
-      expired('rewritten_messages','ts<?',now-7*86400),
-      expired('message_originals','ts<?',now-7*86400),
-      expired('post_controls','ts<?',now-7*86400),
-      expired('post_operations','ts<?',now-7*86400),
+      expiredRecovery('rewritten_messages'),
+      expiredRecovery('message_originals'),
+      expiredRecovery('post_controls'),
+      expiredRecovery('post_operations'),
       expired('post_activity','last_action_at<? OR NOT EXISTS(SELECT 1 FROM post_controls p WHERE p.chat_id=post_activity.chat_id AND p.bot_msg_id=post_activity.bot_msg_id)',(now-7*86400)*1000),
       expired('backup_restore_receipts','ts<?',now-7*86400),
       expired('release_checks','ts<?',now-86400),
       expired('free_daily_usage','day<?',new Date((now-7*86400)*1000).toISOString().slice(0,10)),
+      expired('telegram_media_ids','expires<=?',now),
+      expired('chat_recovery_sync','override_days=0 AND checked_until<?',now-7*86400),
     ]);
 
   }

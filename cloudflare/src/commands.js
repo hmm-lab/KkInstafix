@@ -12,10 +12,11 @@ import {validSetting,validAppearance} from './store.js';
 import {hash} from './security.js';
 import {BACKUP_LIMIT, importBackup} from './backup.js';
 import {messageSource,messageLinks,renderLinkedText,providerMatches,linkIdentity} from './messages.js';
+import {savedMediaStatus} from './saved-media.js';
 
 const ADMIN=new Set(['ping','menu','enable','disable','muteuser','unmuteuser','listmuted','resetproviders',
   'setprovider','platform','setsendermode','setdedup','setratelimit','ignoreforwards','fallback','textspam',
-  'resetstats','testall','export','import']);
+  'resetstats','testall','export','import','retention']);
 const onOff=s=>['on','true','yes','1'].includes(s)?1:['off','false','no','0'].includes(s)?0:null;
 export function cycleKeyboard(platform,index,target='',active=null) {
   const keys=Object.keys(PROVIDERS[platform]?.options??{}).filter(k=>!Object.hasOwn(PROVIDERS[platform].noauth_embed??{},k));
@@ -36,7 +37,7 @@ function providerKeyboard(platform,chosen) {
 }
 const HELP=`<b>KkInstafix</b>\nSend a social link to fix its Telegram preview. Tap “Retry preview” to try another provider. On multi-link posts, the sender or an admin can select which link gets the preview.\n\n`+
   `<b>Your controls</b>\n/optout · /optin — leave your links unchanged / resume fixing\n/clean &lt;url&gt; — strip tracking\n/preview &lt;url&gt; — inspect a rewrite\n/diagnose &lt;url&gt; — explain cleanup, provider and ignored posts\n/refresh — reply to a fixed post to refresh the same provider\n/repair — reply to check alternatives on demand\n/music &lt;url&gt; — share across music services\n/appearance — your attribution and compact preview settings\n/undo — restore the full original message (new posts)\n/providers · /status · /stats · /version\n\n`+
-  `<b>Admin controls</b>\n/menu · /enable · /disable\n/setprovider &lt;platform&gt; &lt;key&gt;\n/platform &lt;name&gt; on|off\n/setsendermode first_name|username|full_name|none\n/setdedup &lt;seconds&gt;\n/setratelimit &lt;count&gt; &lt;seconds&gt;\n/ignoreforwards on|off · /fallback on|off · /textspam on|off\n/muteuser · /unmuteuser · /listmuted\n/resetproviders · /resetstats · /testall\n/export · /import\n\nUse @KkInstaFixBot &lt;link&gt; inline in any chat.`;
+  `<b>Admin controls</b>\n/menu · /enable · /disable\n/setprovider &lt;platform&gt; &lt;key&gt;\n/platform &lt;name&gt; on|off\n/setsendermode first_name|username|full_name|none\n/setdedup &lt;seconds&gt;\n/setratelimit &lt;count&gt; &lt;seconds&gt;\n/retention auto|24h|7d — how long undo and preview controls remain available\n/ignoreforwards on|off · /fallback on|off · /textspam on|off\n/muteuser · /unmuteuser · /listmuted\n/resetproviders · /resetstats · /testall\n/export · /import\n\nUse @KkInstaFixBot &lt;link&gt; inline in any chat.`;
 export async function command(msg,store,tg,state,ctx={}) {
   const text=(msg.text??msg.caption??'').trim(), parts=text.split(/\s+/), name=parts[0].split('@')[0].slice(1).toLowerCase();
   const addressed=parts[0].split('@')[1];
@@ -57,7 +58,16 @@ export async function command(msg,store,tg,state,ctx={}) {
     await store.opt(chat,user,name==='optout');
     return reply(name==='optout'?'Your links will be left unchanged in this chat. Others can still use the bot.':'Your links will be fixed again in this chat.');
   }
-  if (name==='status'||name==='config') return reply((await permissionStatus(msg,tg))+budgetStatus(ctx.budget)+'\n\n'+Object.entries(state.settings).filter(([key])=>key!=='chat_id').map(([key,value])=>`<b>${h(key)}</b>: ${h(value)}`).join('\n')+`\nYour links: ${state.optout?'opted out':'enabled'}`);
+  const recoveryWindow=state.recoveryDays===1?'24 hours':'7 days';
+  if (name==='status'||name==='config') return reply((await permissionStatus(msg,tg))+budgetStatus(ctx.budget)+await savedMediaStatus(ctx.media,store)+'\n\n'+Object.entries(state.settings).filter(([key])=>key!=='chat_id').map(([key,value])=>`<b>${h(key)}</b>: ${h(value)}`).join('\n')+
+    `\nUndo and preview controls: ${recoveryWindow}${state.recoveryOverride?'':' (automatic)'}\nYour links: ${state.optout?'opted out':'enabled'}`);
+  if (name==='retention') {
+    const days=p==='auto'?0:p==='24h'?1:p==='7d'?7:null;
+    if(days===null)return reply(`Recovery window: ${recoveryWindow}. Use /retention auto, /retention 24h or /retention 7d.`);
+    await store.recoveryPreference(chat,days).run();
+    return reply(days?`Undo and preview controls expire after ${days===1?'24 hours':'7 days'}.`:
+      'Automatic retention enabled. Groups with a one-day auto-delete timer get a 24-hour recovery window.');
+  }
   if (name==='providers') return reply(`<b>Providers updated ${PROVIDER_REVISION}</b>\n\n`+Object.entries(PROVIDERS).map(([p,cfg])=>`${PLATFORM_EMOJI[p]??''} <b>${p}</b>: ${h(state.choices[p]??cfg.default)}\n  ${Object.keys(cfg.options).map(k=>k+(healthLabel(state.health[p]?.[cfg.noauth_embed?.[k]??k])==='temporarily skipped'?' ⚠':'')).join(', ')}`).join('\n'));
   if(name==='appearance') {
     if(!user)return reply('This command needs an identifiable user.');
@@ -76,7 +86,7 @@ export async function command(msg,store,tg,state,ctx={}) {
   if(name==='refresh'||name==='repair') {
     if(!msg.reply_to_message?.message_id)return reply(`Reply to a fixed post with /${name} to ${name==='repair'?'check up to three preview providers':'request a fresh preview'}.`);
     const handled=await postCallback({from:msg.from,data:name==='repair'?'a:repair':'r:refresh',message:{...msg.reply_to_message,chat:msg.chat,message_thread_id:msg.message_thread_id},command_id:msg.message_id},store,tg,ctx);
-    if(!handled)return reply('Reply to a fixed post from the last seven days. Older posts can use Retry preview.');
+    if(!handled)return reply(`Reply to a fixed link preview from the last ${recoveryWindow}.`);
     return;
   }
   if(name==='diagnose')return diagnose(msg,linkArguments(),store,tg);
@@ -124,7 +134,7 @@ export async function command(msg,store,tg,state,ctx={}) {
       return reply(text,options);
     }
     const row=await store.rewrite(chat,id);
-    return reply(row?`Original link (this older post has no full-message snapshot):\n${h(row.original_url)}`:'Reply to a rewritten message from the last 7 days.',{link_preview_options:{is_disabled:true}});
+    return reply(row?`Original link (this older post has no full-message snapshot):\n${h(row.original_url)}`:`Reply to a rewritten message from the last ${recoveryWindow}.`,{link_preview_options:{is_disabled:true}});
   }
   if (['clean','preview'].includes(name)) {
     const source=msg.reply_to_message?messageSource(msg.reply_to_message):linkArguments();

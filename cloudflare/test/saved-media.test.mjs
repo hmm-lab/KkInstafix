@@ -1,7 +1,10 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {Miniflare} from 'miniflare';
 
 const secret='webhook-test-secret',origin='https://bot.example';
@@ -11,7 +14,7 @@ const video=Uint8Array.of(0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0);
 const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
 const progressText='⏳ Preparing your preview…';
-let mediaResponse,nativeError,nativeDelay=0;
+let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -31,17 +34,22 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
       methods.push(call);
       const messageId=200+methods.length;
       if(method==='sendVideo'&&nativeDelay)await new Promise(resolve=>setTimeout(resolve,nativeDelay));
+      if(fileIdError&&body.video==='video-file-id')return Response.json({ok:false,error_code:400,description:'Invalid file id'});
       if(['sendPhoto','sendVideo'].includes(method)&&nativeError) {
         if(nativeError===503)return new Response(null,{status:503});
         return Response.json({ok:false,error_code:nativeError,description:'Attachment rejected'});
       }
+      const native=method==='sendPhoto'?{photo:[{file_id:'photo-file-id'}]}:method==='sendVideo'?{video:{file_id:'video-file-id'}}:{};
       const result=method==='getMe'?{id:33,is_bot:true,username:'KkInstaFixBot'}:
-        ['sendMessage','sendPhoto','sendVideo'].includes(method)?{message_id:messageId}:true;
+        method==='getChat'?{id:body.chat_id,...(body.chat_id===-503?{message_auto_delete_time:86400}:{})}:
+        method==='getChatMember'?{status:'administrator',can_delete_messages:true}:
+        method==='sendMediaGroup'?body.media.map((_,index)=>({message_id:messageId+index,photo:[{file_id:'album-'+index}]})):
+        ['sendMessage','sendPhoto','sendVideo'].includes(method)?{message_id:messageId,...(returnFileIds?native:{})}:true;
       call.result=result;
       return Response.json({ok:true,result});
     }
     downloads.push(url.href);
-    return mediaResponse?.(url)??new Response(null,{status:503});
+    return mediaResponse?.(url,request)??new Response(null,{status:503});
   },
 });
 let db,id=0;
@@ -51,7 +59,8 @@ async function post(text,chat=-456,extra={}) {
   const result=await request('/webhook','POST',{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':secret},
     {update_id:++id,message:{message_id:id,chat:{id:chat,type:'supergroup'},from:{id:45,first_name:'Alex'},text,...extra}});
   assert.equal(result.status,200);
-  return methods.find(entry=>(entry.method==='sendMessage'&&entry.body.text!==progressText)||(!nativeError&&['sendPhoto','sendVideo'].includes(entry.method)))?.body;
+  return methods.find(entry=>(entry.method==='sendMessage'&&entry.body.text!==progressText)||
+    (!nativeError&&['sendPhoto','sendVideo','sendMediaGroup'].includes(entry.method)))?.body;
 }
 const file=(bytes,type,length=bytes.length)=>new Response(bytes,{headers:{'Content-Type':type,'Content-Length':String(length)}});
 const card=(field,url)=>new Response(`<meta property="og:title" content="Example post"><meta property="${field}" content="${url}">`,{headers:{'Content-Type':'text/html; charset=utf-8'}});
@@ -95,9 +104,13 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   const undo=await post('/undo',-457,{reply_to_message:{message_id:archived.bot_msg_id}});
   assert.equal(undo.text,url);
   const contextual=await post('Here is the video '+url,-464);
-  assert.equal(contextual.link_preview_options.url,saved.href);
-  const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(-464).first();
-  await post('/repair',-464,{reply_to_message:{message_id:row.bot_msg_id}});
+  assert.match(contextual.caption,/Here is the video/);
+  assert.equal(contextual.video,saved.href+'/file');
+  const long=await post('x'.repeat(1100)+' '+url,-4640);
+  assert.match(long.text,/too long for a Telegram media caption/);
+  assert.equal(long.link_preview_options.url,saved.href);
+  const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(-4640).first();
+  await post('/repair',-4640,{reply_to_message:{message_id:row.bot_msg_id}});
   assert.equal(downloads.length,0);
   assert.equal(methods.find(({method})=>method==='editMessageText').body.link_preview_options.url,saved.href);
 });
@@ -126,18 +139,23 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   await reset();downloads.length=0;
   mediaResponse=()=>card('og:image','https://mbedfx.app/_media/thumbnail.jpg');
   const reel='https://instagram.com/reel/Thumbnail/';
-  assert.equal((await post(reel,-460)).link_preview_options.url,'https://ig.embeds.now/reel/Thumbnail/');
-  assert.equal(downloads.length,1);
+  const thumbnail=await post(reel,-460);
+  assert.equal(thumbnail.link_preview_options.url,'https://ig.embeds.now/reel/Thumbnail/');
+  assert.match(thumbnail.text,/only returned a thumbnail/);
+  assert.equal(thumbnail.reply_markup.inline_keyboard[0][0].text,'Retry video');
+  assert.equal(downloads.length,2);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/redirect.mp4'):
     new Response(null,{status:302,headers:{Location:'https://unapproved.example/test.mp4'}});
   await post('https://instagram.com/reel/Redirect/',-461);
-  assert.equal(downloads.length,2);
+  assert.equal(downloads.length,3);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/oversized.mp4'):
     file(video,'video/mp4',40*1024*1024+1);
-  assert.equal((await post('https://instagram.com/reel/Oversized/',-463)).link_preview_options.url,'https://ig.embeds.now/reel/Oversized/');
-  assert.equal(downloads.length,2);
+  const oversized=await post('https://instagram.com/reel/Oversized/',-463);
+  assert.equal(oversized.link_preview_options.url,'https://ig.embeds.now/reel/Oversized/');
+  assert.match(oversized.text,/size limit/);
+  assert.equal(downloads.length,3);
   await reset();downloads.length=0;
   const spoiler=await post(reel,-462,{entities:[{type:'spoiler',offset:0,length:reel.length}]});
   assert.equal(spoiler.link_preview_options.is_disabled,true);
@@ -257,4 +275,191 @@ test('Reddit videos use the validated audio-and-video render and reject altered 
     assert.equal(fallback.link_preview_options.url,'https://vxreddit.com/r/videos/comments/def456/another_video/');
     assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/def456/',render,relay]);
   } finally {mediaResponse=undefined;}
+});
+
+test('bounded fallback delivers real video after a thumbnail on Instagram or Facebook',async()=>{
+  for(const [platform,host,path,media,chat] of [
+    ['instagram','ig.embeds.now','/reel/SecondSource/','/media/ig/SecondSource/1.mp4',-500],
+    ['facebook','fb.embeds.now','/reel/1134423309335584/','/media/mx/facebook-reel~1134423309335584~-0.mp4',-501],
+  ]) {
+    await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+    downloads.length=0;
+    mediaResponse=url=>url.hostname==='embeds.now'?file(video,'video/mp4'):
+      url.hostname===host?card('og:video','https://embeds.now'+media):
+      card('og:image','https://example.test/thumbnail.jpg');
+    const sent=await post('Worth a watch https://'+platform+'.com'+path,chat);
+    assert.match(sent.caption,/Worth a watch/);
+    assert.equal(sent.supports_streaming,true);
+    assert.equal(downloads.length,3);
+    assert.equal(downloads.at(-1),'https://embeds.now'+media);
+  }
+  mediaResponse=undefined;
+});
+
+test('diagnose and video retry explain the real failed acquisition',async()=>{
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  const url='https://instagram.com/reel/ExplainFailure/';
+  mediaResponse=()=>card('og:image','https://mbedfx.app/_media/t.jpg');
+  const fallback=await post(url,-502);
+  assert.match(fallback.text,/thumbnail/);
+  const stored=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-502').first();
+  const diagnosis=await post('/diagnose',-502,{reply_to_message:{message_id:stored.bot_msg_id}});
+  assert.match(diagnosis.text,/Last media result.*thumbnail/);
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/video.mp4'):file(video,'video/mp4');
+  const r=await request('/webhook','POST',{'X-Telegram-Bot-Api-Secret-Token':secret},
+    {update_id:++id,callback_query:{id:'video-retry',data:'a:media',from:{id:45},
+      message:{message_id:stored.bot_msg_id,chat:{id:-502,type:'supergroup'}}}});
+  assert.equal(r.status,200);
+  const updated=methods.findLast(call=>call.method==='editMessageText');
+  assert.match(updated.body.link_preview_options.url,/\/saved\//);
+  assert.doesNotMatch(updated.body.text,/thumbnail/);
+  mediaResponse=undefined;
+});
+
+test('a TikTok short link becomes native media, with two usable proxy paths on fallback',async()=>{
+  const canonical='https://www.tiktok.com/@mxmtoon/video/7354154112285527339';
+  const cdn='https://v16m.tiktokcdn-us.com/abc/video/tos/sample/';
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  mediaResponse=u=>{
+    if(u.hostname==='vm.tiktok.com')return new Response(null,{status:302,headers:{Location:canonical}});
+    if(u.hostname==='tnktok.com')return new Response(null,{status:403});
+    if(u.hostname==='kktiktok.com')return new Response(null,{status:302,headers:{Location:cdn}});
+    return file(video,'video/mp4');
+  };
+  try {
+    const sent=await post('https://vm.tiktok.com/ZNewTest/',-504);
+    assert.match(sent.caption,/href="https:\/\/tiktokez.com\/@mxmtoon\/video\/7354154112285527339"/);
+    assert.equal(sent.supports_streaming,true);
+    nativeError=400;
+    const fallback=await post(canonical,-505);
+    assert.match(fallback.text,/rejected the media attachment/);
+    assert.ok(fallback.reply_markup.inline_keyboard.flat().some(button=>button.url==='https://kktiktok.com/@mxmtoon/video/7354154112285527339'));
+  } finally {nativeError=undefined;mediaResponse=undefined;}
+});
+
+test('valid Instagram carousels and Reddit galleries send up to four photos with context',async()=>{
+  const ig='https://instagram.com/p/Carousel/';
+  const reddit='https://www.reddit.com/r/pics/comments/galleryid/a_gallery/';
+  const imageUrls=Array.from({length:6},(_,i)=>'https://i.redd.it/gallery'+i+'.jpg');
+  mediaResponse=u=>{
+    if(u.pathname==='/_api/v1')return Response.json({post:{platform:'ig',canonical:ig,title:'My photos',text:'Gallery description',
+      media:imageUrls.map((_,i)=>({kind:'image',url:'https://mbedfx.app/_media/ig%3Ap%3ACarousel/'+i}))}});
+    if(u.hostname==='vxreddit.com')return new Response('<meta property="og:title" content="Reddit gallery">'+imageUrls.map(url=>
+      '<meta property="og:image" content="'+url+'">').join(''),{headers:{'Content-Type':'text/html'}});
+    return file(image,'image/jpeg');
+  };
+  try {
+    for(const [url,chat,title] of [[ig,-506,'Gallery description'],[reddit,-507,'Reddit gallery']]) {
+      await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+      const album=await post('Photos from today '+url,chat);
+      const replies=methods.find(call=>call.method==='sendMediaGroup').result;
+      assert.equal(album.media.length,4);
+      assert.match(album.media[0].caption,new RegExp(title));
+      assert.match(album.media[0].caption,/Photos from today/);
+      assert.equal(album.media[1].caption,undefined);
+      for(const item of album.media)assert.equal((await request(new URL(item.media).pathname)).status,200);
+      const page=await request(new URL(album.media[0].media).pathname.replace(/\/file$/,''));
+      assert.equal((await page.text()).match(/<img /g).length,4);
+      const undo=await post('/undo',chat,{reply_to_message:{message_id:replies[2].message_id}});
+      assert.match(undo.text,/Photos from today/);
+      const repeated=await post(url,chat-10);
+      assert.deepEqual(repeated.media.map(item=>item.media),['album-0','album-1','album-2','album-3']);
+    }
+  } finally {mediaResponse=undefined;}
+});
+
+test('a Telegram file ID avoids another copy and recovers if Telegram rejects the ID',async()=>{
+  const url='https://instagram.com/reel/FileId/';
+  await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  returnFileIds=true;
+  mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/file-id.mp4'):file(video,'video/mp4');
+  try {
+    const first=await post(url,-508);
+    assert.match(first.video,/\/file$/);
+    downloads.length=0;
+    assert.equal((await post(url,-509)).video,'video-file-id');
+    assert.deepEqual(downloads,[]);
+    fileIdError=true;
+    await post(url,-510);
+    assert.deepEqual(methods.filter(call=>call.method==='sendVideo').map(call=>call.body.video),['video-file-id',first.video]);
+    assert.deepEqual(downloads,[]);
+  } finally {returnFileIds=false;fileIdError=false;mediaResponse=undefined;}
+});
+
+test('status includes cache usage and auto-delete controls the group recovery window',async()=>{
+  await post('https://instagram.com/reel/StoredVideo/',-503);
+  assert.equal((await db.prepare('SELECT days FROM chat_recovery_sync WHERE chat_id=-503').first()).days,1);
+  const status=await post('/status',-503);
+  assert.match(status.text,/Saved media.*\n\d+\/119 files · \d+ MB stored/s);
+  assert.match(status.text,/Undo and preview controls: 24 hours/);
+  const row=await db.prepare('SELECT bot_msg_id FROM message_originals WHERE chat_id=-503').first();
+  await db.prepare('UPDATE message_originals SET ts=ts-86401 WHERE chat_id=-503').run();
+  await db.prepare('UPDATE rewritten_messages SET ts=ts-86401 WHERE chat_id=-503').run();
+  const expired=await post('/undo',-503,{reply_to_message:{message_id:row.bot_msg_id}});
+  assert.match(expired.text,/last 24 hours/);
+  const update=await post('/retention 7d',-503);
+  assert.match(update.text,/7 days/);
+  const out=await post('/undo',-503,{reply_to_message:{message_id:row.bot_msg_id}});
+  assert.equal(out.text,'https://instagram.com/reel/StoredVideo/');
+});
+
+test('live provider playback for the release samples', {skip:process.env.KKINSTAFIX_LIVE_MEDIA!=='1'},async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'kkinstafix-playback-'));
+  const bucket=await mf.getR2Bucket('MEDIA_BUCKET');
+  const cases=[
+    ['Instagram large Reel','https://instagram.com/reel/DgvA7Vbhc6P/','ig:/reel/DgvA7Vbhc6P','video',20_000_000],
+    ['Instagram carousel','https://instagram.com/p/DKMv_h9o_Oj/','ig:/p/DKMv_h9o_Oj','album'],
+    ['Facebook Reel','https://facebook.com/reel/1134423309335584/','fb:/reel/1134423309335584','video'],
+    ['Reddit video and sound','https://reddit.com/r/PublicFreakout/comments/fcim8n/','reddit:fcim8n','audio'],
+    ['TikTok short link','https://vm.tiktok.com/ZNew2Xa1j/','tiktok:7266997617014426922','video'],
+  ];
+  const trace=[];
+  mediaResponse=async (url,request)=>{
+    try {
+      const response=await fetch(url,{method:request.method,headers:request.headers,redirect:'manual',signal:AbortSignal.timeout(25000)});
+      trace.push(url.hostname+' '+response.status);
+      return response;
+    } catch(error) {
+      trace.push(url.hostname+' '+error.name);
+      throw error;
+    }
+  };
+  try {
+    for(const [i,[name,url,key,expected,minBytes]] of cases.entries())await t.test(name,async()=>{
+      await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+      trace.length=0;
+      const chat=-600-i;
+      const sent=await post('Playback check '+url,chat);
+      assert.match(sent?.caption??sent?.media?.[0]?.caption??sent?.text??'',/Playback check/);
+      const root=await bucket.get('daily/'+digest(key));
+      assert.ok(root,'A candidate must reach R2 and Telegram delivery: '+(sent?.text??'')+' ['+trace.join(', ')+']');
+      const objects=[root];
+      if(expected==='album') {
+        assert.ok(sent.media?.length>=2,'Delivery must use a Telegram album');
+        for(const child of root.customMetadata.album.split(','))objects.push(await bucket.get(child));
+      } else {
+        assert.ok(sent.supports_streaming,'Delivery must use a Telegram video');
+        if(minBytes) {
+          assert.ok(sent.upload,'Large fixture must use streamed multipart delivery');
+          assert.ok(root.size>minBytes);
+        }
+      }
+      for(const object of objects) {
+        assert.ok(object?.size>0);
+        const path=join(folder,'sample');
+        await writeFile(path,new Uint8Array(await object.arrayBuffer()));
+        const probe=spawnSync('ffprobe',['-v','error','-show_entries','stream=codec_type,width,height',
+          '-of','json',path],{encoding:'utf8'});
+        assert.ifError(probe.error);
+        assert.equal(probe.status,0,probe.stderr);
+        const {streams}=JSON.parse(probe.stdout);
+        assert.ok(streams.some(stream=>stream.codec_type==='video'&&stream.width>0&&stream.height>0));
+        if(expected==='audio')assert.ok(streams.some(stream=>stream.codec_type==='audio'));
+      }
+    });
+  } finally {
+    mediaResponse=undefined;
+    await rm(folder,{recursive:true,force:true});
+  }
 });

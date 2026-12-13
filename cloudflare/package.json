@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "test:media:live": "KKINSTAFIX_LIVE_MEDIA=1 node --test --test-name-pattern='live provider playback' test/saved-media.test.mjs",
     "build": "esbuild src/worker.js --bundle --format=esm --platform=browser --outfile=dist/worker.js"
   },
   "devDependencies": {"miniflare": "^4.0.0", "esbuild": "^0.27.0"}

@@ -3,6 +3,10 @@ import {hex} from './security.js';
 const TELEGRAM_URL_VIDEO_LIMIT=20_000_000;
 const TELEGRAM_UPLOAD_TIMEOUT_MS=25000;
 
+export function telegramFileIds(messages) {
+  return (Array.isArray(messages)?messages:[messages]).map(message=>message?.video?.file_id??message?.photo?.at(-1)?.file_id);
+}
+
 function videoUpload(data,file,boundary) {
   const encoder=new TextEncoder();
   const fields=Object.entries(data).filter(([,value])=>value!==undefined).map(([name,value])=>
@@ -63,26 +67,46 @@ export class Telegram {
       }
     };
   }
-  async sendSavedMedia(chat,saved,caption,options,openFile) {
+  async sendSavedMedia(chat,saved,caption,options,openFile,ids=null) {
     const video=saved.type==='video/mp4';
-    // Telegram's URL fetch limit for photos is 5 MB.
-    if(!video&&saved.size>5_000_000)return null;
     const data={chat_id:chat,caption,parse_mode:'HTML',disable_notification:true,...options};
-    try {
+    const field=video?'video':'photo';
+    const send=async cached=>{
+      if(saved.album) {
+        const {caption,parse_mode,...albumData}=data;
+        return this.call('sendMediaGroup',{...albumData,media:saved.album.map((url,index)=>({
+          type:'photo',media:cached?.[index]??url+'/file',...(index===0?{caption,parse_mode}:{}),
+        }))});
+      }
+      if(cached)return this.call(video?'sendVideo':'sendPhoto',{...data,[field]:cached[0],supports_streaming:video||undefined});
+      // Telegram's URL fetch limit for photos is 5 MB.
+      if(!video&&saved.size>5_000_000)return null;
       if(video&&saved.size>TELEGRAM_URL_VIDEO_LIMIT) {
         const file=await openFile(saved.key).catch(()=>null);
         if(!file?.body)return null;
         if(file.size!==saved.size||file.httpMetadata?.contentType!=='video/mp4') {
           await file.body.cancel().catch(()=>{});return null;
         }
-        return await this.uploadVideo({...data,supports_streaming:true},file);
+        return this.uploadVideo({...data,supports_streaming:true},file);
       }
-      const url=saved.url+'/file';
-      return await this.call(video?'sendVideo':'sendPhoto',{...data,...(video?{video:url,supports_streaming:true}:{photo:url})});
+      return this.call(video?'sendVideo':'sendPhoto',{
+        ...data,[field]:saved.url+'/file',supports_streaming:video||undefined,
+      });
+    };
+    try {
+      if(ids?.length===(saved.album?.length??1)&&ids.every(id=>typeof id==='string'&&id)) {
+        try {return {messages:await send(ids),reused:true};}
+        catch(error) {
+          // Only a Telegram rejection permits another send. Transport failures
+          // may already have delivered the attachment.
+          if(!(error instanceof TelegramError)||error.code!==400)throw error;
+        }
+      }
+      return {messages:await send(null),reused:false};
     } catch(error) {
       // A definitive rejection can fall back to a link preview. Ambiguous
       // transport failures must leave the original and avoid a second send.
-      if(error instanceof TelegramError&&[400,403].includes(error.code))return null;
+      if(error instanceof TelegramError&&[400,403].includes(error.code))return {messages:null,reused:false};
       if(error instanceof TelegramError&&error.code>=500)throw new TelegramError(0,'Telegram media delivery was not confirmed');
       throw error;
     }

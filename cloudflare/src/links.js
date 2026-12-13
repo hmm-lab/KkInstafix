@@ -177,7 +177,8 @@ export async function expand(raw, net=fetch, cache=null) {
     const u = new URL(current), host = hostOf(u);
     if (!(SHORT_LINK_DOMAINS.includes(host) || platformFor(u))) return current;
     try {
-      const r = await net(current,{redirect:'manual',headers:{'User-Agent':'TelegramBot (like TwitterBot)'},signal:AbortSignal.timeout(2000)});
+      const timeout=i===0&&['vm.tiktok.com','vt.tiktok.com','tiktok.com'].includes(h)?6000:2000;
+      const r = await net(current,{redirect:'manual',headers:{'User-Agent':'TelegramBot (like TwitterBot)'},signal:AbortSignal.timeout(timeout)});
       await r.body?.cancel();
       if (r.status<300 || r.status>=400 || !r.headers.get('location')) return r.ok?finish(current):current;
       const next = new URL(r.headers.get('location'),current);

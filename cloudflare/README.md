@@ -1,11 +1,12 @@
 # KkInstafix on Cloudflare
 
 The Telegram bot runs as a small JavaScript module Worker with D1 persistence.
-The existing Python implementation is retained for rollback. No paid Workers,
-Containers, R2, or external database subscription is enabled by this deployment.
+The existing Python implementation is retained for rollback. The Worker uses
+Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
+- Release: 2.5.0
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -95,21 +96,27 @@ These features reuse existing D1 tables and per-invocation guards. Repair adds n
 ### Saved media
 
 With the `MEDIA_BUCKET` R2 binding, the bot prefers a saved version of a supported
-public Instagram, Facebook, X or Reddit image or MP4. The bot may save a new file when
+public Instagram, Facebook, X, TikTok or Reddit image or MP4. The bot may save a new file when
 reposting an eligible link or processing `/repair`. Inline searches and edits
-can reuse an existing copy. A standalone link can be delivered as a native
-Telegram photo or playable video with the cleaned source link in its caption.
+can reuse an existing copy. A message with one link and fitting text can be
+delivered as a native Telegram photo, playable video or photo album. Its caption
+preserves surrounding text, formatting and the cleaned source link.
 Newly saved media includes the available title and description in the attachment
 caption and on the saved preview page. Captions are shortened to fit Telegram.
 The bot retains the original for `/undo`. If Telegram definitively rejects the
-attachment, the bot uses the normal link preview. Links with surrounding text
-retain their existing layout and **Open saved copy** control when available.
+attachment, the bot uses the normal link preview and shows the reason.
+Long captions and multi-link posts use the link preview and show
+**Open saved copy** when available. Failures on supported videos can offer
+**Retry video**, which refreshes the existing preview with a playable saved
+link when possible. Reply with `/diagnose` to see the last result.
 If preparing or sending an eligible preview takes more than 2.5 seconds, the bot
 posts a quiet progress reply in the same chat topic. It removes that reply after
 delivery, or updates it if Telegram never confirms delivery.
 
-The bot saves the selected link's first media file. Instagram carousel indices,
-spoiler links, unknown media hosts and unapproved redirects are skipped. Reddit
+Instagram and Reddit photo albums include up to four images from the first
+four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
+links with a specific carousel index preserve that selection through the normal
+preview. The saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
 comment links and text-only posts keep their normal previews. Reddit videos are
 saved when the verified renderer supplies a complete audio-and-video MP4. The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
@@ -117,14 +124,40 @@ Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's d
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
-allows one acquisition attempt per minute across all chats and at most 119
-files in the bucket, for a maximum of about 5 GB of stored media. Signed URLs
+allow one acquisition attempt per minute across all chats and at most 119
+files in the bucket, for a maximum of about 5 GB of stored media. A single
+acquisition may try two sources within 26 seconds for Instagram, Facebook and
+TikTok videos. The first source gets up to 14 seconds to supply headers.
+`/status` reports a five-minute cached R2 usage snapshot. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
+
+Telegram file IDs from confirmed uploads are reused until the corresponding
+saved file expires. A definitive rejection of a cached ID permits a fresh
+upload. Uncertain delivery preserves the original Telegram message.
+
+Recovery records follow the detected one-day Telegram auto-delete timer,
+with seven days used for other chats. Admins can choose `/retention auto`,
+`/retention 24h` or `/retention 7d`. The bot reads the timer on eligible
+activity at most once per 12 hours after a successful check, and updates it
+when Telegram sends a timer-change event. Hourly cleanup removes expired
+recovery rows in bounded batches. The retention preference is included in
+exports and applies independently of the 24-hour media lifetime.
 
 Set `media_bucket` in the deployment config to bind the dedicated bucket.
 Configure the one-day deletion rule on the `daily/` prefix before enabling the binding and use
 a separate bucket for staging. A version without the R2 binding can run the bot
-with the normal preview providers. The feature uses the existing D1 schema.
+with the normal preview providers. Apply `0007-media-recovery.sql` through
+the normal D1 migration procedure before promoting the release.
+
+### Playback release checks
+
+Run `npm run build --prefix cloudflare` and
+`npm run test:media:live --prefix cloudflare` with `ffprobe` installed.
+This opt-in check uses real public provider responses, the built Worker and
+temporary local D1/R2 stores. It checks the approximately 22 MB Instagram Reel,
+an Instagram album, a Facebook Reel, Reddit audio and a TikTok short link.
+In the designated Telegram staging chat, send the same fixtures, play the videos
+including Reddit audio, and check the album and proxy link before promoting.
 
 ## Free-tier safeguards in 2.3.1
 
