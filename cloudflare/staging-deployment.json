@@ -1,0 +1,10 @@
+{
+  "account_id": "89ff32e183e6831818fee8d78e89f648",
+  "worker": "kkinstafix-staging",
+  "url": "https://kkinstafix-staging.legend-mysterio.workers.dev",
+  "database_id": "a66a2037-80bc-4275-be30-37e9a8822c44",
+  "media_bucket": "kkinstafix-staging-media",
+  "compatibility_date": "2026-11-15",
+  "usage_model": "standard",
+  "cron": "17 * * * *"
+}

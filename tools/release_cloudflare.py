@@ -112,6 +112,29 @@ def validate_config(config):
         raise ReleaseError('Invalid R2 media bucket name')
 
 
+def deployment_config(target, staging_override=None):
+    production = json.loads((CLOUDFLARE / 'deployment.json').read_text())
+    if target == 'production':
+        return production
+    try:
+        staging = json.loads(staging_override or (CLOUDFLARE / 'staging-deployment.json').read_text())
+    except json.JSONDecodeError:
+        raise ReleaseError('The staging deployment configuration must be valid JSON') from None
+    required = {'account_id', 'worker', 'url', 'database_id', 'compatibility_date', 'usage_model', 'cron'}
+    if not isinstance(staging, dict) or required - staging.keys() or any(
+            not isinstance(staging[key], str) for key in required):
+        raise ReleaseError('The staging configuration must include the Worker, URL, D1, compatibility and cron fields')
+    if (staging['account_id'], staging['worker']) == (production['account_id'], production['worker']) or any(
+            staging[key] == production[key] for key in ('url', 'database_id')):
+        raise ReleaseError('Staging must use its own Worker, URL and D1 database')
+    if staging['compatibility_date'] != production['compatibility_date']:
+        raise ReleaseError('Staging must use the production compatibility date')
+    bucket = staging.get('media_bucket')
+    if production.get('media_bucket') and (not isinstance(bucket, str) or not bucket or bucket == production['media_bucket']):
+        raise ReleaseError('Staging must use its own R2 media bucket')
+    return staging
+
+
 def metadata(config, build, *, keep_setup=False, drill=None):
     validate_config(config)
     inherited = sorted(REQUIRED_SECRETS | ({'SETUP_HASH'} if keep_setup else set()))
@@ -283,20 +306,7 @@ def main():
         parser.error('--staging-drill-timeout requires staging and a positive duration')
     if sum(map(bool, [args.dry_run, args.preflight, args.rollback])) > 1:
         parser.error('Choose only one of --dry-run, --preflight or --rollback')
-    production = json.loads((CLOUDFLARE / 'deployment.json').read_text())
-    config = production
-    if args.target == 'staging':
-        config = json.loads(os.environ.get('KKINSTAFIX_STAGING_CONFIG') or '{}')
-        required = {'account_id', 'worker', 'url', 'database_id', 'compatibility_date', 'usage_model', 'cron'}
-        if required - config.keys():
-            raise ReleaseError('Set KKINSTAFIX_STAGING_CONFIG for the staging environment')
-        if (config['account_id'], config['worker']) == (production['account_id'], production['worker']) or any(
-                config[key] == production[key] for key in ['url', 'database_id']):
-            raise ReleaseError('Staging must use its own Worker, URL and D1 database')
-        if config['compatibility_date'] != production['compatibility_date']:
-            raise ReleaseError('Staging must use the production compatibility date')
-        if config.get('media_bucket') and config['media_bucket'] == production.get('media_bucket'):
-            raise ReleaseError('Staging must use its own R2 media bucket')
+    config = deployment_config(args.target, os.environ.get('KKINSTAFIX_STAGING_CONFIG'))
     validate_config(config)
     version = re.search(r"VERSION='([^']+)'", (CLOUDFLARE / 'src/version.js').read_text())[1]
     migrations = sorted((CLOUDFLARE / 'migrations').glob('*.sql'))
@@ -313,9 +323,11 @@ def main():
         print(json.dumps({'version': version, 'build': build, 'worker': config['worker'],
                           'migrations': len(migrations), 'network_requests': 0}))
         return
-    token, admin = os.environ.get('CLOUDFLARE_API_TOKEN'), os.environ.get('KKINSTAFIX_ADMIN_KEY')
-    if not token or not admin:
-        raise ReleaseError('Set CLOUDFLARE_API_TOKEN and KKINSTAFIX_ADMIN_KEY in release secrets')
+    credentials = {key: os.environ.get(key) for key in ('CLOUDFLARE_API_TOKEN', 'KKINSTAFIX_ADMIN_KEY')}
+    missing = [key for key, value in credentials.items() if not value]
+    if missing:
+        raise ReleaseError(f'Missing {args.target} release secrets: ' + ', '.join(missing))
+    token, admin = credentials.values()
     client = Client(token, admin, config, os.environ.get('KKINSTAFIX_LEGACY_ADMIN_KEY'))
     if args.rollback:
         state = json.loads(args.rollback.read_text())

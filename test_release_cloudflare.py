@@ -32,6 +32,28 @@ class LocalD1:
             return [[dict(row) for row in self.db.execute(statement)] for statement in sql.split(';') if statement.strip()]
 
 
+def test_staging_configuration_uses_a_separate_checked_in_target():
+    staging = release.deployment_config('staging', '')
+    release.validate_config(staging)
+    for key in ('worker', 'url', 'database_id', 'media_bucket'):
+        assert staging[key] != CONFIG[key]
+    assert release.deployment_config('production', 'invalid override') == CONFIG
+    overridden = {**staging, 'worker': 'another-staging-worker'}
+    assert release.deployment_config('staging', json.dumps(overridden)) == overridden
+
+
+@pytest.mark.parametrize('key', ['worker', 'url', 'database_id', 'media_bucket'])
+def test_staging_override_cannot_reuse_production_resources(key):
+    staging = {**release.deployment_config('staging'), key: CONFIG[key]}
+    with pytest.raises(release.ReleaseError, match='Staging must use its own'):
+        release.deployment_config('staging', json.dumps(staging))
+
+
+def test_staging_configuration_reports_malformed_override_without_echoing_it():
+    with pytest.raises(release.ReleaseError, match='must be valid JSON'):
+        release.deployment_config('staging', 'invalid override')
+
+
 def before_migration(*paths):
     return SCHEMA[: -sum(len(path.read_text()) + 1 for path in paths)]
 

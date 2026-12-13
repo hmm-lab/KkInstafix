@@ -368,13 +368,20 @@ environment to allow only the selected branch `main` and add required
 reviewers. Require the `cloudflare`, `pytest (3.11)`, and `pytest (3.12)` status
 checks on `main`. Keep production credentials in the production environment.
 
-Before the first release, provision and activate an independent staging Worker,
-D1 database and Telegram bot. Set the staging environment variable
-`KKINSTAFIX_STAGING_CONFIG` to a JSON object with the same deployment fields as
-`deployment.json`, including the production compatibility date. Configure each
-environment's `CLOUDFLARE_API_TOKEN` with scoped Worker and D1 permissions, and set
+The independent staging Worker, D1 database and private Standard R2 bucket are
+listed in [staging-deployment.json](staging-deployment.json). The bucket expires
+objects after one day. The release command uses these resource IDs by default.
+Use the optional GitHub environment variable `KKINSTAFIX_STAGING_CONFIG` only
+when using a different staging target. Staging must have a separate Worker,
+HTTPS origin, database and media bucket, and must use the production
+compatibility date.
+
+Activate the staging Worker with a dedicated Telegram bot. In GitHub
+**Settings → Environments**, configure each environment's
+`CLOUDFLARE_API_TOKEN` with scoped Worker and D1 permissions. Set
 `KKINSTAFIX_ADMIN_KEY` to the Bearer key corresponding to that Worker's
-`ADMIN_HASH`. For a baseline Worker that still authenticates with the setup key,
+`ADMIN_HASH`. The release command reports missing secret names without printing
+credentials. For a baseline Worker that still authenticates with the setup key,
 temporarily add `KKINSTAFIX_LEGACY_ADMIN_KEY` for preflight and rollback.
 Provision the `RELEASE_CHAT_ID` secret with a chat the corresponding bot can
 read and reply to. Use a disposable, admin-controlled Telegram group for the

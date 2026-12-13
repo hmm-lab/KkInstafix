@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Use the repository's isolated Cloudflare staging target by default. Report missing release credentials and production approval settings without exposing secret values.
+
 ## [2.5.0] - 2026-12-13
 
 ### Added
