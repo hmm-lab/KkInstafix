@@ -3,6 +3,7 @@ import {urls,processText,duplicateDestination,trim,rewritePlatform,escapeHTML as
 import {messageSource} from './messages.js';
 import {healthLabel} from './provider-policy.js';
 import {hash} from './security.js';
+import {mediaStatusText} from './saved-media.js';
 
 // Diagnostics expose parameter names, never their values or URL credentials.
 export function diagnosticURL(raw) {
@@ -18,11 +19,16 @@ const names=values=>[...new Set(values)].slice(0,12).map(s=>h(s.slice(0,50))).jo
 export async function diagnose(msg,argumentsText,store,tg) {
   const chat=msg.chat.id,stamp=Math.floor(Date.now()/1000);
   let target=msg.reply_to_message,source=target?messageSource(target):argumentsText,user=target?.from?.id??msg.from?.id??0;
-  let bot=target?.from?.is_bot??false,forwarded=!!target?.forward_origin,old=false;
+  let bot=target?.from?.is_bot??false,forwarded=!!target?.forward_origin,old=false,mediaOutcome;
   if(target) {
     const snapshot=await store.original(chat,target.message_id);
     if(snapshot) {
       const original=JSON.parse(snapshot.original_json);source=messageSource(original);user=original.user_id;bot=false;forwarded=original.forwarded;
+      const row=await store.post(chat,target.message_id);
+      if(row) {
+        const post=JSON.parse(row.state_json),selected=post.links[post.preview_index??0];
+        mediaOutcome=mediaStatusText(selected?.mediaStatus)??(selected?.savedMedia?'A saved copy was available for this preview.':undefined);
+      } else if(target.video||target.photo)mediaOutcome='Delivered directly in Telegram.';
     }else {
       const prior=await store.rewrite(chat,target.message_id);
       if(prior){source=prior.original_url;user=msg.from?.id??0;bot=false;old=true;}
@@ -53,6 +59,7 @@ export async function diagnose(msg,argumentsText,store,tg) {
     }
   }
   const blocks=['<b>Link diagnosis</b>','<b>If posted now:</b> '+h(reason??'would send a cleaned replacement')];
+  if(mediaOutcome)blocks.push('<b>Last media result:</b> '+h(mediaOutcome));
   if(old)blocks.push('Older post: original-author checks are unavailable; using your current settings.');
   for(const raw of [...new Set(input)].slice(0,8)) {
     const fixed=result.links.find(l=>trim(l.original)[0]===raw),platform=fixed?.platform??platforms[input.indexOf(raw)];

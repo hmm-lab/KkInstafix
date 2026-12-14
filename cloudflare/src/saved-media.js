@@ -1,6 +1,6 @@
 import {expectsVideo,openGraph,prefix,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
-import {hash,hex} from './security.js';
+import {hash,hex,readBounded} from './security.js';
 
 const MAX_IMAGE_BYTES=12*1024*1024;
 // Leave headroom under Telegram's 50 MB multipart upload limit.
@@ -9,17 +9,24 @@ const DOWNLOAD_TIMEOUT_MS=26000;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
 const REDDIT_RENDERER='ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws';
 const MAX_FILES=119;
+const MAX_STORAGE_BYTES=MAX_FILES*MAX_VIDEO_BYTES;
+const MAX_ALBUM_FILES=4;
+const MAX_TELEGRAM_PHOTO_BYTES=5_000_000;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
 const MEDIA_TYPES=new Set(['image/jpeg','image/png','image/webp','video/mp4']);
-const sources={instagram:'mbed',facebook:'cot',twitter:'fx',reddit:'vx'};
+const sources={instagram:['mbed','embeds'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx'],tiktok:['tnk','kk']};
 const mediaPaths={
   'mbedfx.app':/^\/_media\//,
   'facecot.com':/^\/media\//,
   'pbs.twimg.com':/^\/media\//,
   'video.twimg.com':/^\/(?:amplify_video|ext_tw_video|tweet_video)\//,
   'i.redd.it':/^\/[\w-]+\.(?:jpe?g|png|webp)$/i,
+  'embeds.now':/^\/media\/(?:ig\/[\w-]+\/\d+|mx\/facebook-[\w~-]+)\.mp4$/,
+  'tnktok.com':/^\/generate\/video\/\d+\.mp4$/,
+  'v16m.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
+  'v16m-default.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
 };
 const contentType=r=>(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
 const clock=()=>Math.floor(Date.now()/1000);
@@ -29,8 +36,12 @@ function identity(link) {
   const url=new URL(trim(link.url)[0]);
   const host=url.hostname.replace(/^www\./,'');
   const path=url.pathname.replace(/\/$/,'');
-  if(link.platform==='instagram'&&host==='instagram.com'&&!url.search&&/^\/(?:[\w.]+\/)?(?:p|reel|tv)\/[\w-]+$/.test(path)) {
-    return {id:'ig:'+path,source:'https://instagram.com'+path+'/'};
+  if(link.platform==='instagram'&&host==='instagram.com'&&!url.search) {
+    const post=path.match(/^\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]+)$/);
+    if(post) {
+      const canonical='/'+(post[1]==='reels'?'reel':post[1])+'/'+post[2];
+      return {id:'ig:'+canonical,source:'https://instagram.com'+canonical+'/'};
+    }
   }
   if(link.platform==='twitter'&&['x.com','twitter.com','xcancel.com'].includes(host)) {
     const id=path.match(/^\/(?:[\w]+|i\/web)\/status\/(\d+)$/)?.[1];
@@ -43,13 +54,39 @@ function identity(link) {
     if(['/watch','/photo'].includes(path)&&/^\d+$/.test(id??''))return {id:'fb:'+path+':'+id,source:`https://facebook.com${path}/?${parameter}=${id}`};
   }
   if(link.platform==='reddit'&&(host==='reddit.com'||host.endsWith('.reddit.com')||host==='redlib.org')) {
+    const gallery=path.match(/^\/gallery\/([a-z0-9]+)$/i);
+    if(gallery)return {id:'reddit:'+gallery[1].toLowerCase(),source:'https://www.reddit.com/comments/'+gallery[1]+'/'};
     const post=path.match(/^\/r\/([\w]+)\/comments\/([a-z0-9]+)(?:\/[\w-]+)?$/i);
     if(post)return {id:'reddit:'+post[2].toLowerCase(),source:`https://www.reddit.com/r/${post[1]}/comments/${post[2]}/`};
+  }
+  if(link.platform==='tiktok'&&['tiktok.com','tiktokez.com'].includes(host)) {
+    const video=path.match(/^\/@[\w.]*\/video\/(\d+)$/);
+    if(video)return {id:'tiktok:'+video[1],source:'https://www.tiktok.com'+path};
   }
   return null;
 }
 
 export const canSaveMedia=link=>!!identity(link);
+
+const mediaMessages={
+  thumbnail:'The source only returned a thumbnail.',
+  source:'The source didn’t supply a file the bot could save.',
+  timeout:'The media source took too long.',
+  size:'The file exceeds the saved-media size limit.',
+  busy:'The bot is busy with other downloads. Try again shortly.',
+  full:'The saved-media cache is full.',
+  telegram:'Telegram rejected the media attachment.',
+  photo_size:'This photo is too large for direct Telegram delivery. Open the saved copy.',
+  protected:'The source marked this post as sensitive. The original link is available.',
+  caption:'The message is too long for a Telegram media caption.',
+};
+export const mediaStatusText=status=>mediaMessages[status]??null;
+
+const alternateTikTokSource=source=>source.replace('/@/video/','/@unknown/video/');
+export function alternateTikTok(link) {
+  const item=link?.platform==='tiktok'&&identity(link);
+  return item?fixedFor(alternateTikTokSource(item.source),'tiktok','kk').preview:null;
+}
 
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 function cleanContext(value,limit) {
@@ -103,8 +140,8 @@ async function redditVideo(raw,base,get) {
   if(relay.origin!=='https://vxreddit.com'||relay.username||relay.password||relay.pathname!=='/redditvideo.mp4'||relay.searchParams.size!==2)return null;
   const video=relay.searchParams.get('video_url'),audio=relay.searchParams.get('audio_url');
   if(!video||!audio)return null;
-  const id=redditPlaylist(video,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_\d+\.m3u8$/i);
-  if(!id||redditPlaylist(audio,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_AUDIO_\d+(?:_K)?\.m3u8$/i)!==id)return null;
+  const id=redditPlaylist(video,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_\d+(?:_v\d+)?\.m3u8$/i);
+  if(!id||redditPlaylist(audio,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_AUDIO_\d+(?:_K)?(?:_v\d+)?\.m3u8$/i)!==id)return null;
 
   const output=`https://renders.vxreddit.com/${id}.mp4`;
   const cached=await get(output);
@@ -126,30 +163,168 @@ async function redditVideo(raw,base,get) {
   return rendered.status===307&&destination===output?get(output):null;
 }
 
-async function download(source,platform,net) {
-  const target=fixedFor(source,platform,sources[platform]).preview;
-  const signal=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
-  const get=url=>net(url,{redirect:'manual',signal,headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
-  const card=await get(target);
-  if(card.status!==200||contentType(card)!=='text/html') {await card.body?.cancel();return null;}
+async function checkedFile(response,video,signal) {
+  if(!response)return {status:'source'};
+  const type=contentType(response),size=Number(response.headers.get('content-length'));
+  const acceptable=response.status===200&&response.body&&
+    ['','identity'].includes(response.headers.get('content-encoding')??'')&&MEDIA_TYPES.has(type)&&
+    (video?type==='video/mp4':type.startsWith('image/'));
+  if(!acceptable||!Number.isSafeInteger(size)||size<=0||size>(video?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES)) {
+    await response.body?.cancel();
+    return {status:acceptable&&size>(video?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES)?'size':'source'};
+  }
+  return {response,type,size,signal};
+}
+
+function mediaMatch(url,platform,source) {
+  const id=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+  if(url.hostname==='embeds.now') {
+    if(platform==='instagram')return url.pathname.startsWith('/media/ig/'+id+'/');
+    if(platform==='facebook') {
+      const fbId=new URL(source).searchParams.get('v')??id;
+      return url.pathname.startsWith('/media/mx/facebook-')&&url.pathname.includes('~'+fbId+'~');
+    }
+    return false;
+  }
+  return url.hostname!=='tnktok.com'||(platform==='tiktok'&&url.pathname==='/generate/video/'+id+'.mp4');
+}
+
+async function tiktokFile(response,target,get) {
+  if(![301,302,303,307,308].includes(response.status))return response;
+  const location=response.headers.get('Location');
+  await response.body?.cancel();
+  const url=location&&approvedMedia(location,target);
+  return url&&['v16m.tiktokcdn-us.com','v16m-default.tiktokcdn-us.com'].includes(url.hostname)?get(url.href):null;
+}
+
+async function galleryFile(url,get,signal) {
+  let response=await get(url);
+  if(new URL(url).hostname==='mbedfx.app'&&[301,302,303,307,308].includes(response.status)) {
+    const location=response.headers.get('Location');
+    await response.body?.cancel();
+    const next=location&&new URL(location,url);
+    if(!next||next.protocol!=='https:'||next.username||next.password||next.port||
+      !/^scontent-[\w-]+\.cdninstagram\.com$/.test(next.hostname)||
+      !/^\/v\/t[\w.\/-]+\.(?:jpe?g|png|webp)$/i.test(next.pathname))return null;
+    response=await get(next.href);
+  }
+  return checkedFile(response,false,signal);
+}
+
+async function imageFiles(urls,base,get,signal,slots) {
+  const approved=[...new Set(urls.map(raw=>approvedMedia(raw,base)?.href).filter(Boolean))];
+  const candidates=approved.slice(0,Math.min(MAX_ALBUM_FILES,slots));
+  // At most four requests have bodies open. Leave two Worker connections
+  // available for storage and the optional Telegram progress notice.
+  const results=await Promise.allSettled(candidates.map(url=>galleryFile(url,get,signal)));
+  const files=[];
+  let bytes=0;
+  for(const result of results) {
+    const file=result.status==='fulfilled'?result.value:null;
+    if(!file?.response)continue;
+    if(bytes+file.size>MAX_IMAGE_BYTES||(approved.length>1&&file.size>MAX_TELEGRAM_PHOTO_BYTES)) {
+      await file.response.body.cancel();
+      continue;
+    }
+    files.push(file);
+    bytes+=file.size;
+  }
+  return files;
+}
+
+async function instagramAlbum(source,target,get,signal,slots) {
+  const api=new URL('/_api/v1',target);
+  api.searchParams.set('url',source);
+  const response=await get(api.href);
+  if(response.status!==200||contentType(response)!=='application/json') {
+    await response.body?.cancel();
+    return null;
+  }
+  const {post}=JSON.parse(new TextDecoder().decode(await readBounded(response.body,32768)));
+  const shortcode=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+  const canonical=post?.canonical&&new URL(post.canonical);
+  if(post?.platform!=='ig'||!canonical||!['instagram.com','www.instagram.com'].includes(canonical.hostname)||
+      canonical.pathname.replace(/\/$/,'')!=='/p/'+shortcode)return null;
+  if(post.spoiler||post.sensitive||post.adult)return {status:'protected'};
+  if(!Array.isArray(post.media))return null;
+  // Keep the original order, and never treat a video poster as a gallery photo.
+  const images=post.media.slice(0,MAX_ALBUM_FILES).filter((item,index)=>{
+    if(item?.kind!=='image'||item.still||typeof item.url!=='string')return false;
+    const url=approvedMedia(item.url,target);
+    return url?.hostname==='mbedfx.app'&&decodeURIComponent(url.pathname)==='/_media/ig:p:'+shortcode+'/'+index;
+  });
+  if(!images.length)return null;
+  const files=await imageFiles(images.map(item=>item.url),target,get,signal,slots);
+  if(!files.length)return null;
+  const title=cleanContext(typeof post.title==='string'?post.title:'',120);
+  const description=cleanContext(typeof post.text==='string'?post.text:'',320);
+  return {files,context:{title,description:description===title?'':description}};
+}
+
+async function download(source,platform,provider,net,signal,slots) {
+  const target=fixedFor(platform==='tiktok'&&provider==='kk'?alternateTikTokSource(source):source,platform,provider).preview;
+  const get=url=>net(url,{redirect:'manual',signal,
+    headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
+  if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
+    const album=await instagramAlbum(source,target,get,signal,slots);
+    if(album)return album;
+    if(signal.aborted)return {status:'timeout'};
+  }
+  let card=await get(target);
+  if(platform==='tiktok'&&provider==='kk') {
+    card=await tiktokFile(card,target,get);
+    const video=await checkedFile(card,true,signal);
+    return video.response?{files:[video],context:{title:'',description:''}}:video;
+  }
+  if(card.status!==200||contentType(card)!=='text/html') {
+    await card.body?.cancel();
+    return {status:'source'};
+  }
   const {body}=await prefix(card.body,32768);
-  const values=openGraph(body);
+  const gallery=[];
+  const values=openGraph(body,platform==='reddit'?gallery:undefined);
   const requireVideo=expectsVideo(platform,source);
-  if(!usableMetadata(body,'text/html',requireVideo,values))return null;
   const video=values['og:video:secure_url']||values['og:video:url']||values['og:video']||values['twitter:player:stream'];
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
-  const raw=video||(requireVideo?null:image);
-  if(!raw)return null;
-  const url=approvedMedia(raw,target);
-  const media=platform==='reddit'&&video?await redditVideo(raw,target,get):url?await get(url.href):null;
-  if(!media)return null;
-  const type=contentType(media),size=Number(media.headers.get('content-length'));
-  if(media.status!==200||!media.body||!['','identity'].includes(media.headers.get('content-encoding')??'')||!MEDIA_TYPES.has(type)||
-    (video?type!=='video/mp4':!type.startsWith('image/'))||!Number.isSafeInteger(size)||size<=0||
-    size>(video?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES)) {
-    await media.body?.cancel();return null;
+  if(requireVideo&&!video&&image)return {status:'thumbnail'};
+  if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};
+  const context=mediaContext(values);
+  if(!video&&gallery.length>1) {
+    const files=await imageFiles(gallery,target,get,signal,slots);
+    return files.length?{files,context}:{status:'source'};
   }
-  return {response:media,type,size,signal,context:mediaContext(values)};
+  const raw=video||image;
+  const url=approvedMedia(raw,target);
+  let media;
+  if(platform==='reddit'&&video)media=await redditVideo(raw,target,get);
+  else if(url&&mediaMatch(url,platform,source)) {
+    media=await get(url.href);
+    if(platform==='tiktok')media=await tiktokFile(media,url.href,get);
+  }
+  const file=await checkedFile(media,!!video,signal);
+  return file.response?{files:[file],context}:file;
+}
+
+async function acquire(source,platform,net,slots,fallback) {
+  const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
+  const providers=fallback?sources[platform]:sources[platform].slice(0,1);
+  let status='source';
+  for(const provider of providers) {
+    // Leave time for the second provider without extending the original deadline.
+    const first=providers.length>1&&provider===providers[0];
+    const early=new AbortController();
+    const timer=first?setTimeout(()=>early.abort(),14000):null;
+    const abort=first?AbortSignal.any([deadline,early.signal]):deadline;
+    try {
+      const result=await download(source,platform,provider,net,abort,slots);
+      if(result.files||result.status==='protected')return result;
+      if(result.status!=='source')status=result.status;
+    } catch {
+      if(abort.aborted&&status==='source')status='timeout';
+    } finally {if(timer!==null)clearTimeout(timer);}
+    if(deadline.aborted)break;
+  }
+  return {status:deadline.aborted&&status==='source'?'timeout':status};
 }
 
 async function signingKey(secret) {
@@ -158,40 +333,112 @@ async function signingKey(secret) {
 const message=(key,expires)=>new TextEncoder().encode(`kkinstafix-saved-media-v1:${key}:${expires}`);
 const notFound=()=>new Response('Saved media is unavailable.',{status:404,headers:{'Cache-Control':'no-store'}});
 
-export async function preferSavedMedia(link,ctx,store,net,{save=false}={}) {
+function cacheSummary(listing) {
+  const bytes=listing.objects.reduce((sum,file)=>sum+file.size,0);
+  return {files:listing.objects.length,bytes,truncated:listing.truncated,
+    full:listing.truncated||listing.objects.length>=MAX_FILES||bytes>=MAX_STORAGE_BYTES};
+}
+export async function savedMediaStatus(media,store) {
+  if(!media)return '';
+  try {
+    let summary=await store.cache?.get('saved-media','usage');
+    if(!summary) {
+      summary=cacheSummary(await media.bucket.list({limit:MAX_FILES}));
+      await store.cache?.put('saved-media','usage',summary,300);
+    }
+    return '\n\n<b>Saved media</b>\n'+(summary.truncated?'At least ':'')+summary.files+'/'+MAX_FILES+
+      ' files · '+Math.round(summary.bytes/1e6)+' MB stored · '+(summary.full?'new saves paused':'new saves available');
+  } catch {return '\n\nSaved-media usage is temporarily unavailable.';}
+}
+
+async function saveFile(bucket,key,file,metadata,condition) {
+  const {readable,writable}=new FixedLengthStream(file.size);
+  const pipe=new AbortController();
+  try {
+    const [object]=await Promise.all([
+      bucket.put(key,readable,{onlyIf:condition,httpMetadata:{contentType:file.type},customMetadata:metadata}),
+      file.response.body.pipeTo(writable,{signal:AbortSignal.any([file.signal,pipe.signal])}),
+    ]);
+    return object;
+  } finally {pipe.abort();}
+}
+
+function albumKeys(object) {
+  return (object?.customMetadata?.album??'').split(',').filter(key=>/^daily\/[a-f0-9]{64}$/.test(key)).slice(0,MAX_ALBUM_FILES-1);
+}
+
+async function signedUrl(media,key,expires,cryptoKey) {
+  const signature=hex(await crypto.subtle.sign('HMAC',cryptoKey,message(key,expires)));
+  return new URL('/saved/'+key+'/'+expires+'/'+signature,media.origin).href;
+}
+
+export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=true,onDownload}={}) {
   if(!link)return false;
   delete link.savedMedia;
+  if(save) {
+    delete link.mediaStatus;
+    delete link.mediaRetryAt;
+  }
   if(!ctx.media)return false;
+  const unavailable=status=>{if(save)link.mediaStatus=status;return false;};
   try {
     const item=identity(link);
     if(!item)return false;
     const {id,source}=item;
     const cached=ctx.media.bucket,key=KEY_PREFIX+await hash(id),now=clock();
     let object=await cached.head(key);
-    if(!object&&save&&await store.claimRecent('saved-media-write',0,'global',60,now)) {
-      const listing=await cached.list({limit:MAX_FILES});
-      if(listing.truncated||listing.objects.length>=MAX_FILES)return false;
-      const media=await download(source,link.platform,net);
-      if(!media)return false;
-      const expires=now+RETENTION;
-      const {readable,writable}=new FixedLengthStream(media.size);
-      const pipe=new AbortController();
+    const expired=object&&Number(object.customMetadata?.expires)<=now;
+    if((!object||expired)&&save) {
+      if(!await store.claimRecent('saved-media-active',0,'global',60,now))return unavailable('busy');
       try {
-        [object]=await Promise.all([
-          cached.put(key,readable,{onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:media.type},
-            customMetadata:{expires:String(expires),context:encodeContext(media.context)}}),
-          media.response.body.pipeTo(writable,{signal:AbortSignal.any([media.signal,pipe.signal])}),
-        ]);
-      } finally {pipe.abort();}
+        const delay=await store.reserveMediaAttempt(now);
+        if(delay) {
+          link.mediaRetryAt=now+delay;
+          return unavailable('busy');
+        }
+        const listing=await cached.list({limit:MAX_FILES});
+        const summary=cacheSummary(listing);
+        if(listing.truncated||(summary.full&&!expired)) {
+          await store.cache?.put('saved-media','usage',summary,300);
+          return unavailable('full');
+        }
+        const slots=MAX_FILES-listing.objects.length+(expired?1:0);
+        await onDownload?.();
+        const media=await acquire(source,link.platform,net,slots,fallback);
+        if(!media.files)return unavailable(media.status);
+        const expires=now+RETENTION;
+        const metadata={expires:String(expires),context:encodeContext(media.context)};
+        const children=[];
+        try {
+          const bytes=media.files.reduce((sum,file)=>sum+file.size,0);
+          if(summary.bytes+bytes-(expired?object.size:0)>MAX_STORAGE_BYTES)return unavailable('full');
+          for(const [index,file] of media.files.slice(1).entries()) {
+            const child=KEY_PREFIX+await hash(id+':'+expires+':'+index);
+            if(!await saveFile(cached,child,file,metadata,{etagDoesNotMatch:'*'}))return unavailable('source');
+            children.push(child);
+          }
+          const condition=expired?{etagMatches:object.etag}:{etagDoesNotMatch:'*'};
+          object=await saveFile(cached,key,media.files[0],{...metadata,album:children.join(',')},condition);
+        } finally {
+          await Promise.allSettled(media.files.filter(file=>!file.response.body.locked).map(file=>file.response.body.cancel()));
+          if(media.files.length)await store.cache?.remove('saved-media','usage');
+        }
+      } finally {
+        await store.releaseRecent('saved-media-active',0,'global',now).catch(()=>{});
+      }
     }
     const expires=Number(object?.customMetadata?.expires);
-    if(!Number.isSafeInteger(expires)||expires<=now||!MEDIA_TYPES.has(object?.httpMetadata?.contentType))return false;
-    const signature=hex(await crypto.subtle.sign('HMAC',await signingKey(ctx.media.secret),message(key,expires)));
-    link.savedMedia={key,url:new URL(`/saved/${key}/${expires}/${signature}`,ctx.media.origin).href,expires,
-      type:object.httpMetadata.contentType,size:object.size,context:decodeContext(object.customMetadata.context)};
+    if(!Number.isSafeInteger(expires)||expires<=now||!MEDIA_TYPES.has(object?.httpMetadata?.contentType))return unavailable('source');
+    const cryptoKey=await signingKey(ctx.media.secret);
+    const url=await signedUrl(ctx.media,key,expires,cryptoKey);
+    const children=albumKeys(object);
+    const album=children.length?[url,...await Promise.all(children.map(child=>signedUrl(ctx.media,child,expires,cryptoKey)))]:undefined;
+    link.savedMedia={key,url,expires,type:object.httpMetadata.contentType,size:object.size,
+      context:decodeContext(object.customMetadata.context),...(album?{album}:{})};
+    delete link.mediaStatus;
     return true;
   } catch {
-    return false;
+    return unavailable('source');
   }
 }
 
@@ -205,7 +452,8 @@ export async function serveSavedMedia(request,env) {
   if(seconds<=0||seconds>(key.startsWith(KEY_PREFIX)?RETENTION:LEGACY_RETENTION))return notFound();
   const bytes=Uint8Array.from(signature.match(/../g),b=>parseInt(b,16));
   try {
-    if(!await crypto.subtle.verify('HMAC',await signingKey(env.CONFIG_KEY),bytes,message(key,expires)))return notFound();
+    const cryptoKey=await signingKey(env.CONFIG_KEY);
+    if(!await crypto.subtle.verify('HMAC',cryptoKey,bytes,message(key,expires)))return notFound();
     const range=request.headers.get('Range');
     if(range&&!/^bytes=(?:\d+-\d*|-\d+)$/.test(range))return new Response(null,{status:416});
     const head=request.method==='HEAD'||!file;
@@ -221,7 +469,10 @@ export async function serveSavedMedia(request,env) {
       const description=escapeHTML(context?.description??'');
       const descriptionTag=description?`<meta property="og:description" content="${description}">`:'';
       const meta=video?`<meta property="og:video" content="${media}"><meta property="og:video:type" content="video/mp4">`:`<meta property="og:image" content="${media}">`;
-      const player=video?`<video controls playsinline src="${media}"></video>`:`<img src="${media}" alt="Saved image">`;
+      const album=request.method==='GET'?await Promise.all(albumKeys(object).map(async child=>
+        escapeHTML(await signedUrl({origin:env.WEBHOOK_URL},child,expires,cryptoKey)+'/file'))):[];
+      const player=video?`<video controls playsinline src="${media}"></video>`:
+        [media,...album].map((url,index)=>`<p><img src="${url}" alt="Saved image ${index+1}" width="720"></p>`).join('');
       return new Response(request.method==='HEAD'?null:`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><meta property="og:title" content="${title}">${descriptionTag}${meta}</head><body><h1>${title}</h1>${description?`<p>${description}</p>`:''}${player}</body></html>`,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; media-src 'self'; img-src 'self'; frame-ancestors 'none'"}});
     }
     const partial=!head&&range&&object.range;

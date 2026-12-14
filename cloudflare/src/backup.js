@@ -95,6 +95,10 @@ export async function importBackup(msg, store, tg, reply, {budget, updateId, rel
   }
 
   const statements = [];
+  if (Object.hasOwn(data,'recovery_retention')) {
+    if (![0,1,7].includes(data.recovery_retention)) return reply('Invalid recovery retention in backup.');
+    statements.push(store.recoveryPreference(chat,data.recovery_retention));
+  }
   if (settings.length) {
     const columns = settings.map(([key]) => key);
     const values = settings.map(([,value]) => value);

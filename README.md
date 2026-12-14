@@ -6,13 +6,13 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Current Cloudflare version: **2.4.1** (legacy Python: **1.54.0**) — see [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.0** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-The production bot runs on free Cloudflare Workers and D1. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for the current runtime, migration and command details. The Python setup below remains available for rollback.
+The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
 The bot has conservative daily database allowances and per-request safety budgets. It pauses new processing at its soft cap rather than enabling paid services. See [free-tier safeguards](cloudflare/README.md#free-tier-safeguards-in-231) for limits, shared-account caveats and pause behaviour.
 
-Cloudflare 2.4.1 improves link detection, safe backup restores, and duplicate handling. Cloudflare 2.4.0 added on-demand `/repair`, inline provider choices that preserve the whole message, universal `/music` links, `/appearance` preferences and remaining bot allowances in `/status`. FurTrack photo posts are supported; Imgur remains unverified and is not enabled. See the [2.4.0 runtime guide](cloudflare/README.md#features-in-240).
+Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a second source for eligible Instagram and Facebook videos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
 
 ## Features
 
@@ -25,7 +25,7 @@ Cloudflare 2.4.1 improves link detection, safe backup restores, and duplicate ha
 - TikTok reposts and inline shares open in TikTokEZ for viewers whose networks block TikTok. Preview choices control the card displayed in Telegram.
 - Strips tracking parameters even from links it doesn't rewrite (e.g. YouTube `?si=`, `utm_*`, `fbclid`), using a conservative list that leaves ambiguous keys like `s`/`ref` alone. Platform-specific tracking is also stripped for Amazon, eBay, AliExpress, LinkedIn, Pinterest, Apple Music, Vimeo, and SoundCloud.
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
-- Posts supported saved photos and videos directly in Telegram for standalone social links, with a limit of 40 MiB per video. New Cloudflare copies expire after 24 hours.
+- Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. Videos of up to 40 MiB and albums of up to four photos are supported. New Cloudflare copies expire after 24 hours.
 - Includes supported Reddit media and carries the original post's title or description into saved previews.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
@@ -43,7 +43,7 @@ Cloudflare 2.4.1 improves link detection, safe backup restores, and duplicate ha
 - Durable per-chat settings, deduplication, rate limits and user opt-outs.
 - Conservative background provider checks and temporary fallback, with manual retry history for new posts.
 - Welcome message when added to a new group.
-- File ID caching: photos and videos are uploaded once, then reused instantly.
+- Telegram file IDs are reused for successfully delivered saved media during its 24-hour lifetime.
 - Webhook secret token support for secure deployments.
 - About / credits commands with custom image support.
 
@@ -83,7 +83,7 @@ The shared catalogue and current evidence are documented in [the provider review
 - `/providers` — show current providers and options (active provider in bold).
 - `/status` or `/config` — show current chat settings (human-readable).
 - `/stats` — show per-chat rewrite counts and top senders.
-- `/undo` — Cloudflare restores the original text and formatting, or a supported single attachment with its caption, for new rewrites (7-day retention). Older records and the legacy Python bot provide the original URL.
+- `/undo` — Cloudflare restores the original text and formatting or the original supported attachment and caption. The group’s recovery window is shown in `/status`.
 - `/repair` — Cloudflare: reply to a fixed post to check up to three alternative providers. Instagram reels, Facebook videos and TikTok videos require video metadata or a direct video response. The cooldown is 30 seconds per user in each chat.
 - `/music <url>` — Cloudflare: share a track or album through Songlink/Albumlink, also available as an inline choice; no music API calls.
 - `/appearance` — Cloudflare: `/appearance attribution off|on`, `/appearance preview compact|large`, or `/appearance reset`. Private chat sets your defaults; group commands override only your posts there.
@@ -115,6 +115,7 @@ Type `@KkInstaFixBot <link>` in any chat to get a fixed link result without addi
 - `/setsendermode first_name|username|full_name|none` — change repost name format.
 - `/setdedup <seconds>` — change dedup window.
 - `/setratelimit <count> <seconds>` — change rate limit window.
+- `/retention auto|24h|7d` — choose how long undo and preview controls stay available. Automatic mode uses 24 hours in groups with one-day Telegram auto-delete.
 - `/ignoreforwards on|off` — ignore forwarded posts or not.
 - `/fallback on|off` — enable or disable provider fallback.
 - `/textspam on|off` — enable or disable repeated text deletion.

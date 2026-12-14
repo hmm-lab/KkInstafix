@@ -21,7 +21,7 @@ def check(base=None):
         changed = set(subprocess.check_output(
             ['git', 'diff', '--name-only', commit, 'HEAD', '--'], cwd=ROOT, text=True
         ).splitlines())
-        runtime_paths = {'cloudflare/deployment.json', 'cloudflare/generate-config.py',
+        runtime_paths = {'cloudflare/deployment.json', 'cloudflare/staging-deployment.json', 'cloudflare/generate-config.py',
                          'tools/d1_release.py', 'tools/release_cloudflare.py'}
         if runtime_paths & changed or any(p.startswith(('cloudflare/src/', 'cloudflare/migrations/')) for p in changed):
             required = {'README.md', 'cloudflare/README.md', 'CHANGELOG.md'}

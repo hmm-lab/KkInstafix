@@ -340,3 +340,19 @@ from `i.redd.it`. Two public Reddit test videos returned MP4s with audio and vid
 streams from `renders.vxreddit.com`. The tested conversion route used the same
 Reddit-hosted input playlists across both redirects. The Worker only follows
 that observed route and uses the normal preview if it cannot obtain the MP4.
+
+## Saved-media playback — 13 December 2026
+
+| Platform | Saved-media sources | Evidence |
+| --- | --- | --- |
+| Instagram | mBedFX, then Embeds.now | The reported Reel supplied the same shortcode in both providers' MP4 routes. The mBedFX JSON API returned ordered media for a public carousel. |
+| Facebook | Facecot, then Embeds.now | Both providers supplied video metadata for Reel `1134423309335584`. Embeds.now returned a 9.1 MB MP4 for that exact ID. |
+| TikTok | TNKTikTok, then KKTikTok | A public video returned MP4 through both services. The saver accepts only the observed TikTok CDN redirect hosts and paths. TikTokEZ remains the main click-through, with KKTikTok as the alternate. |
+| Reddit | vxReddit | Its gallery template emits one Open Graph image tag per entry. The existing audio renderer accepts matching Reddit playlists, including the observed versioned HLS playlist names. |
+
+Use the release playback check for actual media streams. Source responses can
+change independently of the bot. The in-chat controls preserve the existing
+provider choices and let users retry a playable copy.
+
+Sources: [mBedFX API contract](https://github.com/shamu4life/mbedfx/blob/main/docs/API.md)
+and [vxReddit gallery template](https://github.com/dylanpdx/vxReddit/blob/main/templates/image.html).

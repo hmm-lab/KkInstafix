@@ -8,8 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Use the repository's isolated Cloudflare staging target by default. Report missing release credentials and production approval settings without exposing secret values.
+
+## [2.5.0] - 2026-12-13
+
 ### Added
 
+- Deliver supported TikTok videos in Telegram with TikTokEZ and KKTikTok fallback links.
+- Send up to four photos from supported Instagram and Reddit galleries, with the post description and original message text.
+- Show saved-media storage in `/status`, delivery outcomes in `/diagnose`, and a video retry action after eligible failures.
+- Match the recovery window to one-day Telegram auto-delete, with an admin override and backup support.
+- Check public media samples through the built Worker and verify the video and audio streams with `ffprobe`.
 - Save public Reddit photos and complete rendered videos. Include the available post title and description on saved previews and in native Telegram captions.
 - Show a temporary progress reply while preparing or sending a slow media preview in Telegram.
 - Prefer saved copies of supported public images and MP4s on Cloudflare, with an option to open the saved file and automatic seven-day expiry.
@@ -18,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Try one verified alternate media source for Instagram, Facebook and TikTok within the existing acquisition deadline.
+- Preserve surrounding text on single-link native attachments and reuse confirmed Telegram file IDs for up to one day.
 - Send eligible saved photos and videos in Telegram for single-link messages. Expire new saved originals after one day.
 - Open TikTok shares through TikTokEZ while keeping the Telegram preview provider configurable. Route short links through TikTokEZ when they cannot be expanded.
 - Use Embeds.now as the default Instagram preview. Replace the unavailable VX mirror with FxInstagram (`fx`) and retire the Eeinstagram and InstaFix Revived options. Old domains remain usable as pasted links. Retry and refresh can recover previously shared posts.
