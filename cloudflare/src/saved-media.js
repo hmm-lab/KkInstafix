@@ -36,8 +36,12 @@ function identity(link) {
   const url=new URL(trim(link.url)[0]);
   const host=url.hostname.replace(/^www\./,'');
   const path=url.pathname.replace(/\/$/,'');
-  if(link.platform==='instagram'&&host==='instagram.com'&&!url.search&&/^\/(?:[\w.]+\/)?(?:p|reel|tv)\/[\w-]+$/.test(path)) {
-    return {id:'ig:'+path,source:'https://instagram.com'+path+'/'};
+  if(link.platform==='instagram'&&host==='instagram.com'&&!url.search) {
+    const post=path.match(/^\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]+)$/);
+    if(post) {
+      const canonical='/'+(post[1]==='reels'?'reel':post[1])+'/'+post[2];
+      return {id:'ig:'+canonical,source:'https://instagram.com'+canonical+'/'};
+    }
   }
   if(link.platform==='twitter'&&['x.com','twitter.com','xcancel.com'].includes(host)) {
     const id=path.match(/^\/(?:[\w]+|i\/web)\/status\/(\d+)$/)?.[1];
@@ -69,9 +73,11 @@ const mediaMessages={
   source:'The source didn’t supply a file the bot could save.',
   timeout:'The media source took too long.',
   size:'The file exceeds the saved-media size limit.',
-  busy:'The bot saves at most one new post per minute.',
+  busy:'The bot is busy with other downloads. Try again shortly.',
   full:'The saved-media cache is full.',
   telegram:'Telegram rejected the media attachment.',
+  photo_size:'This photo is too large for direct Telegram delivery. Open the saved copy.',
+  protected:'The source marked this post as sensitive. The original link is available.',
   caption:'The message is too long for a Telegram media caption.',
 };
 export const mediaStatusText=status=>mediaMessages[status]??null;
@@ -238,8 +244,9 @@ async function instagramAlbum(source,target,get,signal,slots) {
   const shortcode=new URL(source).pathname.split('/').filter(Boolean).at(-1);
   const canonical=post?.canonical&&new URL(post.canonical);
   if(post?.platform!=='ig'||!canonical||!['instagram.com','www.instagram.com'].includes(canonical.hostname)||
-      canonical.pathname.replace(/\/$/,'')!=='/p/'+shortcode||post.spoiler||post.sensitive||post.adult||
-      !Array.isArray(post.media))return null;
+      canonical.pathname.replace(/\/$/,'')!=='/p/'+shortcode)return null;
+  if(post.spoiler||post.sensitive||post.adult)return {status:'protected'};
+  if(!Array.isArray(post.media))return null;
   // Keep the original order, and never treat a video poster as a gallery photo.
   const images=post.media.slice(0,MAX_ALBUM_FILES).filter((item,index)=>{
     if(item?.kind!=='image'||item.still||typeof item.url!=='string')return false;
@@ -310,7 +317,7 @@ async function acquire(source,platform,net,slots,fallback) {
     const abort=first?AbortSignal.any([deadline,early.signal]):deadline;
     try {
       const result=await download(source,platform,provider,net,abort,slots);
-      if(result.files)return result;
+      if(result.files||result.status==='protected')return result;
       if(result.status!=='source')status=result.status;
     } catch {
       if(abort.aborted&&status==='source')status='timeout';
@@ -365,10 +372,13 @@ async function signedUrl(media,key,expires,cryptoKey) {
   return new URL('/saved/'+key+'/'+expires+'/'+signature,media.origin).href;
 }
 
-export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=true}={}) {
+export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=true,onDownload}={}) {
   if(!link)return false;
   delete link.savedMedia;
-  if(save)delete link.mediaStatus;
+  if(save) {
+    delete link.mediaStatus;
+    delete link.mediaRetryAt;
+  }
   if(!ctx.media)return false;
   const unavailable=status=>{if(save)link.mediaStatus=status;return false;};
   try {
@@ -379,32 +389,42 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
     let object=await cached.head(key);
     const expired=object&&Number(object.customMetadata?.expires)<=now;
     if((!object||expired)&&save) {
-      if(!await store.claimRecent('saved-media-write',0,'global',60,now))return unavailable('busy');
-      const listing=await cached.list({limit:MAX_FILES});
-      const summary=cacheSummary(listing);
-      if(listing.truncated||(summary.full&&!expired)) {
-        await store.cache?.put('saved-media','usage',summary,300);
-        return unavailable('full');
-      }
-      const slots=MAX_FILES-listing.objects.length+(expired?1:0);
-      const media=await acquire(source,link.platform,net,slots,fallback);
-      if(!media.files)return unavailable(media.status);
-      const expires=now+RETENTION;
-      const metadata={expires:String(expires),context:encodeContext(media.context)};
-      const children=[];
+      if(!await store.claimRecent('saved-media-active',0,'global',60,now))return unavailable('busy');
       try {
-        const bytes=media.files.reduce((sum,file)=>sum+file.size,0);
-        if(summary.bytes+bytes-(expired?object.size:0)>MAX_STORAGE_BYTES)return unavailable('full');
-        for(const [index,file] of media.files.slice(1).entries()) {
-          const child=KEY_PREFIX+await hash(id+':'+expires+':'+index);
-          if(!await saveFile(cached,child,file,metadata,{etagDoesNotMatch:'*'}))return unavailable('source');
-          children.push(child);
+        const delay=await store.reserveMediaAttempt(now);
+        if(delay) {
+          link.mediaRetryAt=now+delay;
+          return unavailable('busy');
         }
-        const condition=expired?{etagMatches:object.etag}:{etagDoesNotMatch:'*'};
-        object=await saveFile(cached,key,media.files[0],{...metadata,album:children.join(',')},condition);
+        const listing=await cached.list({limit:MAX_FILES});
+        const summary=cacheSummary(listing);
+        if(listing.truncated||(summary.full&&!expired)) {
+          await store.cache?.put('saved-media','usage',summary,300);
+          return unavailable('full');
+        }
+        const slots=MAX_FILES-listing.objects.length+(expired?1:0);
+        await onDownload?.();
+        const media=await acquire(source,link.platform,net,slots,fallback);
+        if(!media.files)return unavailable(media.status);
+        const expires=now+RETENTION;
+        const metadata={expires:String(expires),context:encodeContext(media.context)};
+        const children=[];
+        try {
+          const bytes=media.files.reduce((sum,file)=>sum+file.size,0);
+          if(summary.bytes+bytes-(expired?object.size:0)>MAX_STORAGE_BYTES)return unavailable('full');
+          for(const [index,file] of media.files.slice(1).entries()) {
+            const child=KEY_PREFIX+await hash(id+':'+expires+':'+index);
+            if(!await saveFile(cached,child,file,metadata,{etagDoesNotMatch:'*'}))return unavailable('source');
+            children.push(child);
+          }
+          const condition=expired?{etagMatches:object.etag}:{etagDoesNotMatch:'*'};
+          object=await saveFile(cached,key,media.files[0],{...metadata,album:children.join(',')},condition);
+        } finally {
+          await Promise.allSettled(media.files.filter(file=>!file.response.body.locked).map(file=>file.response.body.cancel()));
+          if(media.files.length)await store.cache?.remove('saved-media','usage');
+        }
       } finally {
-        await Promise.allSettled(media.files.filter(file=>!file.response.body.locked).map(file=>file.response.body.cancel()));
-        if(media.files.length)await store.cache?.remove('saved-media','usage');
+        await store.releaseRecent('saved-media-active',0,'global',now).catch(()=>{});
       }
     }
     const expires=Number(object?.customMetadata?.expires);

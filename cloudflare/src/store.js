@@ -53,18 +53,50 @@ export class Store {
   async override(chat,platform,enabled) {await this.stmt('INSERT OR REPLACE INTO platform_overrides VALUES(?,?,?)',chat,platform,enabled).run();}
   async opt(chat,user,value) {await this.stmt(value?'INSERT OR IGNORE INTO optout_users VALUES(?,?)':'DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user).run();}
   async mute(chat,user,value) {await this.stmt(value?'INSERT OR IGNORE INTO blocked_users VALUES(?,?)':'DELETE FROM blocked_users WHERE chat_id=? AND user_id=?',chat,user).run();}
-  async claimUpdate(id,now) {
+  async claimUpdate(id,now,plain=null) {
+    if(plain) {
+      const row=await this.stmt(`INSERT INTO deliveries(update_id,state,ts)
+        VALUES(?,CASE WHEN
+          NOT EXISTS(SELECT 1 FROM blocked_users WHERE chat_id=? AND user_id=?)
+          AND NOT EXISTS(SELECT 1 FROM chat_settings WHERE chat_id=? AND text_spam!=0)
+          AND NOT EXISTS(SELECT 1 FROM user_settings WHERE chat_id=? AND user_id=? AND key='text_spam')
+          THEN 'done' ELSE 'processing' END,?)
+        ON CONFLICT(update_id) DO UPDATE SET ts=excluded.ts
+        WHERE deliveries.state='processing' AND deliveries.ts<? RETURNING state`,
+        id,plain.chat.id,plain.from.id,plain.chat.id,plain.chat.id,plain.from.id,now,now-120).first();
+      if(row)return row.state==='done'?'quiet':'claimed';
+      return this.claimStatus(id);
+    }
     const row=await this.stmt(`INSERT INTO deliveries VALUES(?,'processing',?) ON CONFLICT(update_id)
       DO UPDATE SET ts=excluded.ts WHERE deliveries.state='processing' AND deliveries.ts<? RETURNING update_id`,id,now,now-120).first();
     if (row) return 'claimed';
+    return this.claimStatus(id);
+  }
+  async claimStatus(id) {
     const prior=await this.stmt('SELECT state FROM deliveries WHERE update_id=?',id).first();
     return prior?.state==='processing'?'busy':'duplicate';
   }
   async finishUpdate(id,state,now) {await this.stmt('UPDATE deliveries SET state=?,ts=? WHERE update_id=?',state,now,id).run();}
+  recentStatement(kind,chat,key,window,now) {
+    return this.stmt(`INSERT INTO recent_events VALUES(?,?,?,?) ON CONFLICT(kind,chat_id,event_key)
+      DO UPDATE SET ts=excluded.ts WHERE recent_events.ts<=? RETURNING ts`,kind,chat,key,now,now-window);
+  }
   async claimRecent(kind,chat,key,window,now) {
-    const row=await this.stmt(`INSERT INTO recent_events VALUES(?,?,?,?) ON CONFLICT(kind,chat_id,event_key)
-      DO UPDATE SET ts=excluded.ts WHERE recent_events.ts<=? RETURNING ts`,kind,chat,key,now,now-window).first();
-    return !!row;
+    return !!await this.recentStatement(kind,chat,key,window,now).first();
+  }
+  async claimLinks(chat,keys,window,now) {
+    const results=await this.db.batch(keys.map(key=>this.recentStatement('fix',chat,key,window,now)));
+    return results.map(result=>result.results.length>0);
+  }
+  async reserveMediaAttempt(now) {
+    // Allow three attempts up front, then replenish one every 60 seconds.
+    // ts is the next replenishment time after all currently reserved attempts.
+    const row=await this.stmt(`INSERT INTO recent_events VALUES('saved-media-write',0,'global',?)
+      ON CONFLICT(kind,chat_id,event_key) DO UPDATE SET ts=MAX(recent_events.ts,?)+60
+      WHERE recent_events.ts<=? RETURNING ts`,now+60,now,now+120).first();
+    if(row)return 0;
+    const current=await this.stmt("SELECT ts FROM recent_events WHERE kind='saved-media-write' AND chat_id=0 AND event_key='global'").first();
+    return Math.max(1,(current?.ts??now+121)-now-120);
   }
   async releaseRecent(kind,chat,key,ts) {await this.stmt('DELETE FROM recent_events WHERE kind=? AND chat_id=? AND event_key=? AND ts=?',kind,chat,key,ts).run();}
   async rate(chat,user,event,limit,window,now) {

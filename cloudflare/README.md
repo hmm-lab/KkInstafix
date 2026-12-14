@@ -107,11 +107,13 @@ The bot retains the original for `/undo`. If Telegram definitively rejects the
 attachment, the bot uses the normal link preview and shows the reason.
 Long captions and multi-link posts use the link preview and show
 **Open saved copy** when available. Failures on supported videos can offer
-**Retry video**, which refreshes the existing preview with a playable saved
-link when possible. Reply with `/diagnose` to see the last result.
+**Retry video**, which can turn the same bot message into a playable video.
+Posts with longer captions retain the preview with an **Open saved copy** link.
+Reply with `/diagnose` to see the last result.
 If preparing or sending an eligible preview takes more than 2.5 seconds, the bot
-posts a quiet progress reply in the same chat topic. It removes that reply after
-delivery, or updates it if Telegram never confirms delivery.
+posts a quiet progress reply in the same chat topic. The timer includes resolution
+of common single Instagram, Reddit and TikTok short links. The bot removes the
+reply after delivery or updates it if Telegram never confirms delivery.
 
 Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
@@ -124,8 +126,9 @@ Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's d
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
-allow one acquisition attempt per minute across all chats and at most 119
-files in the bucket, for a maximum of about 5 GB of stored media. A single
+allows a burst of three acquisition attempts across all chats, replenishes one
+attempt per minute, and serializes new saves to preserve the limit of 119 files
+and about 5 GB of stored media. A single
 acquisition may try two sources within 26 seconds for Instagram, Facebook and
 TikTok videos. The first source gets up to 14 seconds to supply headers.
 `/status` reports a five-minute cached R2 usage snapshot. Signed URLs

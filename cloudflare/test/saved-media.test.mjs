@@ -14,7 +14,7 @@ const video=Uint8Array.of(0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0);
 const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
 const progressText='⏳ Preparing your preview…';
-let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false;
+let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false,sendGatewayError=false,deleteDenied=false;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -32,9 +32,11 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
       } else body=await request.json();
       const call={method,body};
       methods.push(call);
-      const messageId=200+methods.length;
+      const messageId=200+100*id+methods.length;
       if(method==='sendVideo'&&nativeDelay)await new Promise(resolve=>setTimeout(resolve,nativeDelay));
       if(fileIdError&&body.video==='video-file-id')return Response.json({ok:false,error_code:400,description:'Invalid file id'});
+      if(method==='sendMessage'&&sendGatewayError)return new Response(null,{status:502});
+      if(method==='deleteMessage'&&deleteDenied)return Response.json({ok:false,error_code:403});
       if(['sendPhoto','sendVideo'].includes(method)&&nativeError) {
         if(nativeError===503)return new Response(null,{status:503});
         return Response.json({ok:false,error_code:nativeError,description:'Attachment rejected'});
@@ -134,8 +136,8 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
     assert.equal(await post('https://x.com/a/status/12345',-466),undefined);
     assert.deepEqual(methods.map(({method})=>method),['sendPhoto']);
   } finally {nativeError=undefined;}
-  assert.equal((await post('https://x.com/a/status/23456',-459)).link_preview_options.url,'https://vxtwitter.com/a/status/23456');
-  assert.equal(downloads.length,2);
+  assert.ok((await post('https://x.com/a/status/23456',-459)).photo);
+  assert.equal(downloads.length,4);
   await reset();downloads.length=0;
   mediaResponse=()=>card('og:image','https://mbedfx.app/_media/thumbnail.jpg');
   const reel='https://instagram.com/reel/Thumbnail/';
@@ -193,7 +195,9 @@ test('a 22 MB Reel is streamed as a native multipart upload with its caption',as
     assert.equal(sent.parse_mode,'HTML');
     assert.match(sent.caption,/Example post\n\n.*href="https:\/\/instagram\.com\/reel\/DgvA7Vbhc6P\/"/);
     assert.deepEqual(sent.upload,{name:'video.mp4',size:bytes.length,type:'video/mp4',prefix:[...video],last:[19]});
-    assert.ok(!methods.some(({method})=>method==='sendMessage'));
+    assert.ok(!methods.some(({method,body})=>method==='sendMessage'&&body.text!==progressText));
+    const progress=methods.find(({body})=>body.text===progressText);
+    if(progress)assert.ok(methods.some(call=>call.method==='deleteMessage'&&call.body.message_id===progress.result.message_id));
     assert.ok(methods.some(({method})=>method==='deleteMessage'));
   } finally {mediaResponse=undefined;}
 });
@@ -311,9 +315,9 @@ test('diagnose and video retry explain the real failed acquisition',async()=>{
     {update_id:++id,callback_query:{id:'video-retry',data:'a:media',from:{id:45},
       message:{message_id:stored.bot_msg_id,chat:{id:-502,type:'supergroup'}}}});
   assert.equal(r.status,200);
-  const updated=methods.findLast(call=>call.method==='editMessageText');
-  assert.match(updated.body.link_preview_options.url,/\/saved\//);
-  assert.doesNotMatch(updated.body.text,/thumbnail/);
+  const updated=methods.findLast(call=>call.method==='editMessageMedia');
+  assert.match(updated.body.media.media,/\/saved\//);
+  assert.doesNotMatch(updated.body.media.caption,/thumbnail/);
   mediaResponse=undefined;
 });
 
@@ -402,6 +406,103 @@ test('status includes cache usage and auto-delete controls the group recovery wi
   assert.match(update.text,/7 days/);
   const out=await post('/undo',-503,{reply_to_message:{message_id:row.bot_msg_id}});
   assert.equal(out.text,'https://instagram.com/reel/StoredVideo/');
+});
+
+const webhook=body=>request('/webhook','POST',{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':secret},body);
+const resetBurst=()=>db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+const reelResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/fixture.mp4'):file(video,'video/mp4');
+const callback=async(chat,message_id,data)=>{
+  methods.length=0;
+  const response=await webhook({update_id:++id,callback_query:{id:'test-'+id,from:{id:45},data,
+    message:{message_id,chat:{id:chat,type:'supergroup'}}}});
+  assert.equal(response.status,200);
+};
+
+test('new downloads allow a burst, recover one slot per minute and reuse Reel aliases',async()=>{
+  await resetBurst();
+  try {
+    mediaResponse=()=>new Response(null,{status:503});
+    await post('https://instagram.com/reel/BurstFailed/',-621);
+    mediaResponse=reelResponse;
+    const first=await post('https://www.instagram.com/reels/BurstSuccess/',-622);
+    assert.ok(first.video);
+    assert.ok((await post('https://instagram.com/reel/BurstThird/',-623)).video);
+    downloads.length=0;
+    const limited=await post('https://instagram.com/reel/BurstFourth/',-624);
+    assert.match(limited.text,/busy/);
+    assert.equal(downloads.length,0);
+    const controls=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-624').first();
+    await callback(-624,controls.bot_msg_id,'a:media');
+    assert.deepEqual(methods.map(m=>m.method),['answerCallbackQuery']);
+    assert.match(methods[0].body.text,/available in \d+s/);
+    assert.equal(downloads.length,0);
+    assert.equal((await post('https://instagram.com/example/reel/BurstSuccess/',-625)).video,first.video);
+    assert.equal(downloads.length,0);
+    await db.prepare("UPDATE recent_events SET ts=ts-60 WHERE kind='saved-media-write'").run();
+    await callback(-624,controls.bot_msg_id,'a:media');
+    const upgraded=methods.find(m=>m.method==='editMessageMedia');
+    assert.equal(upgraded.body.message_id,controls.bot_msg_id);
+    assert.equal(upgraded.body.media.type,'video');
+    assert.match(upgraded.body.media.caption,/Example post/);
+    assert.deepEqual(methods.map(m=>m.method),['answerCallbackQuery','editMessageMedia']);
+    assert.match(methods[0].body.text,/Preparing video/);
+    assert.equal(methods.some(m=>m.method==='sendMessage'||m.method==='sendVideo'),false);
+    assert.match((await post('https://instagram.com/reel/BurstFifth/',-626)).text,/busy/);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('expired or unknown media callbacks do not edit the admin menu',async()=>{
+  await callback(-624,54214,'a:media');
+  assert.deepEqual(methods.map(m=>m.method),['answerCallbackQuery']);
+  assert.match(methods[0].body.text,/expired/);
+});
+
+test('a sensitive provider result suppresses media, its container preview and recovery actions',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  const url='https://instagram.com/p/SensitiveFixture/';
+  mediaResponse=u=>u.pathname==='/_api/v1'?Response.json({post:{platform:'ig',canonical:url,spoiler:true,media:[]}}):reelResponse(u);
+  try {
+    const result=await post(url,-627);
+    assert.equal(result.link_preview_options.is_disabled,true);
+    assert.equal(result.reply_markup,undefined);
+    assert.match(result.text,/marked this post as sensitive/);
+    assert.equal(downloads.length,1);
+    const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-627').first();
+    await callback(-627,row.bot_msg_id,'a:media');
+    assert.deepEqual(methods.map(m=>m.method),['answerCallbackQuery']);
+    assert.equal(downloads.length,1);
+  } finally {mediaResponse=undefined;}
+});
+
+test('a replay after an ambiguous send preserves the original and never sends twice',async()=>{
+  methods.length=0;
+  const payload={update_id:++id,message:{message_id:815,chat:{id:-628,type:'supergroup'},from:{id:45},text:'https://youtu.be/OnePlayback?si=tracking'}};
+  sendGatewayError=true;
+  try {assert.equal((await webhook(payload)).status,200);}
+  finally {sendGatewayError=false;}
+  assert.equal((await (await webhook(payload)).json()).duplicate,true);
+  assert.deepEqual(methods.map(m=>m.method),['sendMessage']);
+});
+
+test('editing a surviving source can update the native caption then remove obsolete media',async()=>{
+  await resetBurst();
+  mediaResponse=reelResponse;
+  const chat=-629,source='https://instagram.com/reel/SourceEdit/';
+  deleteDenied=true;
+  try {assert.ok((await post(source,chat)).video);}
+  finally {deleteDenied=false;mediaResponse=undefined;}
+  const initial=id;
+  const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(chat).first();
+  const edit=(text,edit_date)=>webhook({update_id:++id,edited_message:{message_id:initial,chat:{id:chat,type:'supergroup'},
+    from:{id:45},text,edit_date}});
+  methods.length=0;
+  assert.equal((await edit('Updated note '+source,100)).status,200);
+  assert.equal(methods[0].method,'editMessageCaption');
+  assert.match(methods[0].body.caption,/Updated note/);
+  methods.length=0;
+  assert.equal((await edit('I removed the link',200)).status,200);
+  assert.deepEqual(methods.map(m=>[m.method,m.body.message_id]),[['deleteMessage',row.bot_msg_id]]);
 });
 
 test('live provider playback for the release samples', {skip:process.env.KKINSTAFIX_LIVE_MEDIA!=='1'},async t=>{

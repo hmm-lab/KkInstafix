@@ -6,9 +6,9 @@ import {VERSION} from './version.js';
 import {makePost,postView,syncEdit} from './posts.js';
 import {PROVIDERS,PROVIDER_REVISION} from './config.js';
 import {processText,fixedFor,duplicateDestination,urls,trim,senderLabel,escapeHTML as h} from './links.js';
-import {captureOriginal} from './formatting.js';
+import {captureOriginal,hasProtectedLinks} from './formatting.js';
 import {runHealthChecks} from './health.js';
-import {messageSource,formatRepost} from './messages.js';
+import {messageLinks,messageSource,formatRepost} from './messages.js';
 import {Store,DEFAULTS} from './store.js';
 import {Telegram,TelegramError,telegramFileIds} from './telegram.js';
 import {command,callback} from './commands.js';
@@ -112,21 +112,31 @@ async function rewrite(msg,update,store,tg,ctx) {
     }
     return;
   }
-  const result=await processText(text,settings,state.choices,state.overrides,tg.net,false,state.health,store.cache);
-  if(result.tooMany||!result.links.length)return;
-  if(!await store.rate(chat,user,update.update_id,settings.rate_limit,settings.rate_window,stamp)) {
-    if(await store.claimRecent('ratewarn',chat,String(user),settings.rate_window,stamp)) await tg.send(chat,'⏱ Slow down — link rate limit reached.');
-    return;
-  }
   const reservations=[];
   let sent=false;
   let finishProgress;
+  let rateClaimed=false;
+  let preparing=false;
+  const startProgress=()=>tg.previewProgress(chat,msg.message_thread_id,msg.message_id);
   try {
-    for(const link of result.links) {
-      const key=await hash(duplicateDestination(link));
-      if(await store.claimRecent('fix',chat,key,settings.dedup_window,stamp))reservations.push({...link,eventKey:key});
+    const raw=msg.text??msg.caption??'';
+    const entities=msg.text!==undefined?msg.entities:msg.caption_entities;
+    const shortMedia=/^https?:\/\/(?:(?:vm|vt)\.tiktok\.com\/|(?:www\.)?tiktok\.com\/t\/|(?:www\.)?instagram\.com\/share\/|(?:www\.)?reddit\.com\/r\/[^/\s]+\/s\/)[^\s]+$/i;
+    if(ctx.media&&shortMedia.test(text)&&!hasProtectedLinks(raw,entities,messageLinks(raw,entities)))finishProgress=startProgress();
+    const result=await processText(text,settings,state.choices,state.overrides,tg.net,false,state.health,store.cache);
+    if(result.tooMany||!result.links.length)return;
+    rateClaimed=await store.rate(chat,user,update.update_id,settings.rate_limit,settings.rate_window,stamp);
+    if(!rateClaimed) {
+      if(await store.claimRecent('ratewarn',chat,String(user),settings.rate_window,stamp)) await tg.send(chat,'⏱ Slow down — link rate limit reached.');
+      return;
+    }
+    const keys=await Promise.all(result.links.map(link=>hash(duplicateDestination(link))));
+    const claimed=await store.claimLinks(chat,keys,settings.dedup_window,stamp);
+    for(const [index,link] of result.links.entries()) {
+      if(claimed[index])reservations.push({...link,eventKey:keys[index]});
     }
     if(!reservations.length)return;
+    preparing=true;
     const first=result.links[0],label=settings.attribution===0?'':senderLabel(msg.from,settings.sender_mode);
     let {html,plain,fallback,protectedLinks}=formatRepost({text:msg.text??msg.caption??'',
       entities:msg.text!==undefined?msg.entities:msg.caption_entities,
@@ -134,7 +144,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     const post=await makePost(msg,result,label,null,settings);
     const selected=post.links[post.preview_index];
     if(!protectedLinks) {
-      if(ctx.media&&canSaveMedia(selected))finishProgress=tg.previewProgress(chat,msg.message_thread_id,msg.message_id);
+      if(ctx.media&&canSaveMedia(selected))finishProgress??=startProgress();
       await preferSavedMedia(selected,ctx,store,tg.net,{save:true,fallback:settings.provider_fallback!==0});
     }
     // A companion reply preserves the full original when expansion exceeds
@@ -166,7 +176,9 @@ async function rewrite(msg,update,store,tg,ctx) {
     const captionLength=(fallback?.text??plain).length;
     let attachment;
     if(standalone&&saved) {
-      if(captionLength<=1024) {
+      if(!saved.album&&saved.type.startsWith('image/')&&saved.size>5_000_000) {
+        selected.mediaStatus='photo_size';
+      } else if(captionLength<=1024) {
         const ids=await store.telegramMediaIds(saved.key,saved.expires).catch(()=>null);
         attachment=await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,captionLength),delivery,
           key=>ctx.media.bucket.get(key),ids);
@@ -175,10 +187,13 @@ async function rewrite(msg,update,store,tg,ctx) {
       } else selected.mediaStatus='caption';
     }
     const native=attachment?.messages;
+    if(native)post.nativeIds=Array.isArray(native)?native.map(item=>item.message_id):[native.message_id];
     let delivered=Array.isArray(native)?native[0]:native;
     if(!delivered) {
       const view=await postView(post,{html,plain,fallback,protectedLinks});
-      const keyboard=view.keyboard.inline_keyboard.length?view.keyboard:undefined;
+      const buttons=companion?view.keyboard.inline_keyboard.map(row=>row.filter(button=>button.url)).filter(row=>row.length):
+        view.keyboard.inline_keyboard;
+      const keyboard=buttons.length?{inline_keyboard:buttons}:undefined;
       delivered=await tg.deliver(chat,view.html,view.plain,{...delivery,link_preview_options:view.preview,
         reply_markup:keyboard,fallback_message:view.fallback});
     }
@@ -186,7 +201,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     // Persist recoverable content before deletion; storage errors keep originals.
     await store.record(chat,delivered.message_id,first.raw??first.original,label,
       reservations.map(r=>r.platform).filter(Boolean),user,stamp,
-      {original:captureOriginal(msg),platform:first.platform,provider:first.previewKey??first.key,post:companion||native?null:post,
+      {original:captureOriginal(msg),platform:first.platform,provider:first.previewKey??first.key,post:companion?null:post,
         source_id:msg.message_id,albumIds:Array.isArray(native)?native.slice(1).map(item=>item.message_id):[]});
     if(update.message?.text&&!companion) await tg.remove(chat,msg.message_id);
     if(native&&!attachment.reused) {
@@ -204,9 +219,10 @@ async function rewrite(msg,update,store,tg,ctx) {
       } catch {/* Recovery stays available under the last known chat policy. */}
     }
   } finally {
-    await finishProgress?.(sent);
-    if(!sent) {
-      for(const r of reservations)await store.releaseRecent('fix',chat,r.eventKey,stamp);
+    await finishProgress?.(sent||!preparing);
+    if(!sent&&rateClaimed) {
+      if(reservations.length)await store.db.batch(reservations.map(r=>store.stmt(
+        "DELETE FROM recent_events WHERE kind='fix' AND chat_id=? AND event_key=? AND ts=?",chat,r.eventKey,stamp)));
       await store.stmt('DELETE FROM rate_events WHERE chat_id=? AND user_id=? AND event_id=?',chat,user,update.update_id).run();
     }
   }
@@ -252,7 +268,11 @@ const worker = {
       catch { return json({error:'Invalid update'},400); }
     }
     if(!Number.isSafeInteger(update?.update_id))return json({error:'Missing update ID'},400);
-    const claim=await store.claimUpdate(update.update_id,now());
+    const plain=update.message;
+    const quiet=plain?.chat?.id&&plain.from?.id&&typeof plain.text==='string'&&!plain.entities?.length&&
+      !plain.text.trimStart().startsWith('/')&&!plain.message_auto_delete_timer_changed&&!plain.sticker&&!plain.animation&&!urls(plain.text).length;
+    const claim=await store.claimUpdate(update.update_id,now(),quiet?plain:null);
+    if(claim==='quiet')return json({ok:true});
     if(claim==='busy')return json({error:'Update is still processing'},503,{'Retry-After':'5'});
     if(claim==='duplicate')return json({ok:true,duplicate:true});
     const ctx={sent:false,updateId:update.update_id,operation_id:'update:'+update.update_id,budget:env.INVOCATION_BUDGET};

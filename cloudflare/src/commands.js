@@ -171,7 +171,7 @@ export async function callback(query,store,tg,ctx={}) {
   if (data==='test') return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'✅ Callback works!',show_alert:true});
   if (!msg||!chat) return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'Message no longer accessible.'});
   if(await postCallback(query,store,tg,ctx))return;
-  if(data.startsWith('p:'))return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'These preview controls have expired. Send the link again.'});
+  if(/^[par]:/.test(data))return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'These preview controls have expired. Send the link again.'});
   if (data.startsWith('e:')) {
     if(!await store.tapAllowed(chat,msg.message_id))return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'Preview just updated. Wait a moment before trying again.'});
     const [,p,index,target]=data.split(':'),options=Object.keys(PROVIDERS[p]?.options??{}),idx=Number(index);
@@ -231,6 +231,8 @@ export async function callback(query,store,tg,ctx={}) {
     await tg.call('answerCallbackQuery',{callback_query_id:query.id,text:`Provider: ${selected}`});
     return;
   }
+  if(!/^m:(?:back|list:\d+|p:[a-z]+|s:[a-z]+:[a-z\d_]+)$/.test(data))
+    return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'This button is no longer available.'});
   if (!await tg.admin(chat,query.from?.id,msg.chat.type)) return tg.call('answerCallbackQuery',{callback_query_id:query.id,text:'Only admins can change chat settings.',show_alert:true});
   await tg.call('answerCallbackQuery',{callback_query_id:query.id});
   const state=await store.settings(chat,query.from.id,{includeHealth:false});
