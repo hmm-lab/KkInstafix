@@ -13,6 +13,7 @@ const MAX_FILES=119;
 const MAX_STORAGE_BYTES=MAX_FILES*MAX_VIDEO_BYTES;
 const MAX_ALBUM_FILES=4;
 const MAX_TELEGRAM_PHOTO_BYTES=5_000_000;
+const MAX_CONTEXT_LENGTH=180;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
@@ -90,18 +91,51 @@ export function alternateTikTok(link) {
 }
 
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
-function cleanContext(value,limit) {
-  return (value??'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity,key)=>{
+function decodeContextText(value) {
+  return (typeof value==='string'?value.slice(0,2048):'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity,key)=>{
     if(key[0]!=='#')return entities[key.toLowerCase()]??entity;
     const code=key[1].toLowerCase()==='x'?parseInt(key.slice(2),16):Number(key.slice(1));
     return code>0&&code<=0x10ffff&&(code<0xd800||code>0xdfff)?String.fromCodePoint(code):entity;
-  }).replace(/[\u0000-\u001f\u007f\s]+/g,' ').trim().slice(0,limit).replace(/[\ud800-\udbff]$/,'');
+  });
+}
+
+function stripContextTags(value) {
+  // These are provider-supplied tags. A sender's message is formatted separately.
+  return (value??'').replace(/(?<![\p{L}\p{M}\p{N}_/#?=&])#[\p{L}_][\p{L}\p{M}\p{N}_]*/gu,'')
+    .replace(/[\u0000-\u001f\u007f\s]+/g,' ')
+    .replace(/^[\s·|•]+|[\s·|•]+$/g,'');
+}
+
+function shortContextText(value,limit) {
+  if(limit<=0)return '';
+  if(value.length<=limit)return value;
+  const excerpt=value.slice(0,limit-1).replace(/[\ud800-\udbff]$/,'');
+  const boundary=excerpt.lastIndexOf(' ');
+  const text=boundary>=Math.floor(limit*0.75)?excerpt.slice(0,boundary):excerpt.trimEnd();
+  return text.replace(/[…\s]+$/g,'')+'…';
+}
+
+function tidyContext(title,description) {
+  title=stripContextTags(title);
+  description=stripContextTags(description);
+  // RedditEZ repeats its community heading and author before the actual post text.
+  if(/^(?:r\/)?[\w-]+ \(@r\/[\w-]+\)$/i.test(title))title='';
+  description=description.replace(/^Posted in r\/[\w-]+ by u\/\S+\s+[·•]\s*/i,'');
+  const compare=value=>value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const titleKey=compare(title),descriptionKey=compare(description);
+  if(titleKey&&descriptionKey) {
+    if(titleKey===descriptionKey||titleKey.startsWith(descriptionKey+' '))description='';
+    else if(descriptionKey.startsWith(titleKey+' ')){title=description;description='';}
+  }
+  if(!title){title=description;description='';}
+  title=shortContextText(title,MAX_CONTEXT_LENGTH);
+  const remaining=MAX_CONTEXT_LENGTH-title.length-1;
+  return {title,description:remaining>=16?shortContextText(description,remaining):''};
 }
 
 function mediaContext(values) {
-  const title=cleanContext(values['og:title']||values['twitter:title'],120);
-  const description=cleanContext(values['og:description']||values['twitter:description'],320);
-  return {title,description:description===title?'':description};
+  return tidyContext(decodeContextText(values['og:title']||values['twitter:title']),
+    decodeContextText(values['og:description']||values['twitter:description']));
 }
 
 function encodeContext(context) {
@@ -112,15 +146,16 @@ function encodeContext(context) {
 function decodeContext(encoded) {
   try {
     const {title,description}=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))));
-    if(typeof title==='string'&&typeof description==='string')return {title,description};
+    if(typeof title==='string'&&typeof description==='string')return tidyContext(title,description);
   } catch {}
   return null;
 }
 
 export function savedMediaCaption(saved,html,textLength) {
   const available=Math.max(0,1024-textLength-2);
-  const context=[saved?.context?.title,saved?.context?.description].filter(Boolean).join('\n')
-    .slice(0,available).replace(/[\ud800-\udbff]$/,'').trimEnd();
+  if(available<16)return html;
+  const {title,description}=tidyContext(saved?.context?.title,saved?.context?.description);
+  const context=shortContextText([title,description].filter(Boolean).join('\n'),available);
   return context?escapeHTML(context)+'\n\n'+html:html;
 }
 
@@ -284,9 +319,8 @@ async function instagramAlbum(source,target,get,signal,slots) {
   if(!images.length)return null;
   const files=await imageFiles(images.map(item=>item.url),target,get,signal,slots);
   if(!files.length)return null;
-  const title=cleanContext(typeof post.title==='string'?post.title:'',120);
-  const description=cleanContext(typeof post.text==='string'?post.text:'',320);
-  return {files,context:{title,description:description===title?'':description}};
+  const context=tidyContext(decodeContextText(post.title),decodeContextText(post.text));
+  return {files,context};
 }
 
 async function download(source,platform,provider,net,signal,slots,evidence) {

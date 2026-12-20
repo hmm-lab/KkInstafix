@@ -101,8 +101,9 @@ reposting an eligible link or processing `/repair`. Inline searches and edits
 can reuse an existing copy. A message with one link and fitting text can be
 delivered as a native Telegram photo, playable video or photo album. Its caption
 preserves surrounding text, formatting and the cleaned source link.
-Newly saved media includes the available title and description in the attachment
-caption and on the saved preview page. Captions are shortened to fit Telegram.
+Saved attachments and preview pages show up to 180 characters of context from
+the source post. Repeated descriptions, provider-added hashtags and RedditEZ
+attribution are removed. The sender's own caption and tags are preserved.
 The bot retains the original for `/undo`. If Telegram definitively rejects the
 attachment, the bot uses the normal link preview and shows the reason.
 Long captions and multi-link posts use the link preview and show

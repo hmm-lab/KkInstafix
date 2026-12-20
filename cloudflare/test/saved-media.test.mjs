@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Miniflare} from 'miniflare';
+import {savedMediaCaption} from '../src/saved-media.js';
 
 const secret='webhook-test-secret',origin='https://bot.example';
 const setupKey='saved-media-test-setup-key-with-entropy';
@@ -236,8 +237,8 @@ test('Reddit photos keep the title and description in Telegram and on the saved 
   const cardUrl='https://vxreddit.com/r/pics/comments/abcde/';
   const imageUrl='https://i.redd.it/sample.jpeg';
   downloads.length=0;
-  mediaResponse=u=>u.href===cardUrl?new Response('<meta property="og:title" content="The view &amp; the walk">'+
-    '<meta property="og:description" content="At sunrise &#x1f305; &lt;b&gt;from the coast&lt;/b&gt;">'+
+  mediaResponse=u=>u.href===cardUrl?new Response('<meta property="og:title" content="The view &amp; the walk #Outdoors">'+
+    '<meta property="og:description" content="At sunrise &#x1f305; &lt;b&gt;from the coast&lt;/b&gt; &#35;Sunrise #旅行">'+
     `<meta property="og:image" content="${imageUrl}">`,{headers:{'Content-Type':'text/html'}}):file(image,'image/jpeg');
   try {
     const sent=await post(raw,-470);
@@ -247,11 +248,31 @@ test('Reddit photos keep the title and description in Telegram and on the saved 
     const saved=new URL(sent.photo.replace(/\/file$/,''));
     const page=await (await request(saved.pathname)).text();
     assert.match(page,/<meta property="og:description" content="At sunrise 🌅 &lt;b&gt;from the coast&lt;\/b&gt;">/);
+    for(const text of [sent.caption,page])assert.doesNotMatch(text,/#(?:Outdoors|Sunrise|旅行)/u);
     downloads.length=0;mediaResponse=undefined;
     assert.equal((await post(raw,-471)).caption,sent.caption);
+    const withNote=await post('My note #MyTag '+raw,-481);
+    assert.match(withNote.caption,/My note #MyTag/);
     await post('https://reddit.com/r/pics/comments/abcde/post_slug/abcdef/',-472);
     assert.deepEqual(downloads,[]);
   } finally {mediaResponse=undefined;}
+});
+
+test('saved-media captions keep one short excerpt from noisy or repeated metadata',()=>{
+  const text='The route follows the coast. '+('Look for the footpath near the dunes. '.repeat(7));
+  const caption=savedMediaCaption({context:{title:'travel (@r/travel)',
+    description:'Posted in r/travel by u/author · '+text+' | #Walk #Travel'}},'Shared by Alex',14);
+  const [excerpt,footer]=caption.split('\n\n');
+  assert.match(excerpt,/^The route follows the coast\./);
+  assert.match(excerpt,/…$/);
+  assert.ok(excerpt.length<=180);
+  assert.doesNotMatch(excerpt,/@r\/travel|u\/author|#Walk|#Travel/);
+  assert.equal(footer,'Shared by Alex');
+  assert.equal(savedMediaCaption({context:{title:'Coastal walk #Scenery',description:'COASTAL WALK. With cliffs.'}},'Open link',9),
+    'COASTAL WALK. With cliffs.\n\nOpen link');
+  assert.equal(savedMediaCaption({context:{title:'C# lesson #Tutorial',description:''}},'Open link',9),'C# lesson\n\nOpen link');
+  assert.equal(savedMediaCaption({context:{title:'#OnlyTags',description:''}},'Open link',9),'Open link');
+  assert.equal(savedMediaCaption({context:{title:'🌅 A sunset',description:''}},'Original',1021),'Original');
 });
 
 test('Reddit videos use the validated audio-and-video render and reject altered redirects',async()=>{
