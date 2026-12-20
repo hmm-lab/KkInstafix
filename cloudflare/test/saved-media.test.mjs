@@ -277,8 +277,73 @@ test('Reddit videos use the validated audio-and-video render and reject altered 
     mediaResponse=u=>u.href===relay?new Response(null,{status:307,headers:{Location:converter.replace('v.redd.it','example.org')}}):resolver(u);
     const fallback=await post('https://www.reddit.com/r/videos/comments/def456/another_video/',-474);
     assert.equal(fallback.link_preview_options.url,'https://vxreddit.com/r/videos/comments/def456/another_video/');
-    assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/def456/',render,relay]);
+    assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/def456/',render,relay,
+      'https://embedez.com/download?q=https://reddit.com/r/videos/comments/def456/']);
   } finally {mediaResponse=undefined;}
+});
+
+test('Reddit uses the second renderer when the first one cannot deliver the video',async()=>{
+  const mediaURL='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({
+    videoUrl:'https://v.redd.it/exampleclip/CMAF_720.mp4',
+    audioUrl:'https://v.redd.it/exampleclip/CMAF_AUDIO_128.mp4',
+    headers:'{}',
+  });
+  const wrongTrack=new URL(mediaURL);
+  wrongTrack.searchParams.set('audioUrl','https://v.redd.it/otherclip/CMAF_AUDIO_128.mp4');
+  const primary='https://vxreddit.com/redditvideo.mp4?'+new URLSearchParams({
+    video_url:'https://v.redd.it/exampleclip/CMAF_720.m3u8',
+    audio_url:'https://v.redd.it/exampleclip/CMAF_AUDIO_128.m3u8',
+  });
+  const reset=()=>db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  for(const [id,chat,alternate] of [['redditmp4',-612,mediaURL],['wrongtrack',-613,wrongTrack.href]]) {
+    await reset();
+    downloads.length=0;
+    mediaResponse=url=>{
+      if(url.hostname==='vxreddit.com'&&url.pathname.startsWith('/r/'))return card('og:video',primary);
+      if(url.hostname==='embedez.com')return card('og:video',alternate.replaceAll('&','&amp;'));
+      if(url.href===mediaURL)return file(video,'video/mp4');
+      return new Response(null,{status:404});
+    };
+    try {
+      const sent=await post('https://www.reddit.com/r/videos/comments/'+id+'/a_video/',chat);
+      if(alternate===mediaURL) {
+        assert.ok(sent.supports_streaming);
+        assert.match(sent.video,/\/saved\//);
+        assert.equal(downloads.at(-1),mediaURL);
+      } else {
+        assert.match(sent.text,/didn’t supply a file/);
+        assert.ok(sent.reply_markup.inline_keyboard.flat().some(button=>button.text==='Retry video'));
+        assert.ok(!downloads.includes(alternate));
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
+test('RedditEZ can return a packaged video, with no redirect outside the Reddit media host',async()=>{
+  const searchId='search_'+'abc123'.repeat(4);
+  const relay='https://embedez.com/api/v2/redirect/'+searchId+'?path=content.media.0.source';
+  const packed='https://packaged-media.redd.it/fixture/pb/m2-res_1080p.mp4?m=DASHPlaylist.mpd';
+  const reset=()=>db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
+  for(const [id,chat,location] of [['packed',-614,packed],['outside',-615,packed.replace('packaged-media.redd.it','example.com')]]) {
+    await reset();
+    downloads.length=0;
+    mediaResponse=url=>{
+      if(url.hostname==='embedez.com'&&url.pathname==='/download')return new Response(
+        `<meta property="og:url" content="https://embedez.com/embed/${searchId}"><meta property="og:video" content="${relay}">`,
+        {headers:{'Content-Type':'text/html'}});
+      if(url.href===relay)return new Response(null,{status:302,headers:{Location:location}});
+      if(url.href===packed)return file(video,'video/mp4');
+      return new Response(null,{status:404});
+    };
+    try {
+      const sent=await post('https://www.reddit.com/r/videos/comments/'+id+'/',chat);
+      if(location===packed)assert.ok(sent.supports_streaming);
+      else {
+        assert.ok(sent.reply_markup.inline_keyboard.flat().some(button=>button.text==='Retry video'));
+        assert.ok(!downloads.includes(location));
+      }
+    } finally {mediaResponse=undefined;}
+  }
 });
 
 test('bounded fallback delivers real video after a thumbnail on Instagram or Facebook',async()=>{

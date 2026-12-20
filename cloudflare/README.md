@@ -119,8 +119,10 @@ Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
 links with a specific carousel index preserve that selection through the normal
 preview. The saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
-comment links and text-only posts keep their normal previews. Reddit videos are
-saved when the verified renderer supplies a complete audio-and-video MP4. The cache accepts
+comment links and text-only posts keep their normal previews. Reddit video
+downloads try vxReddit first and use RedditEZ when the primary source fails
+and provider fallback is enabled. Both attempts share the 22-second deadline.
+The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
 Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's direct photo delivery has
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.

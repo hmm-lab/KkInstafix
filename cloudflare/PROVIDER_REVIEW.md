@@ -338,8 +338,16 @@ R2, and skips generic error or thumbnail-only responses for known video URLs.
 Reddit acquisition uses vxReddit post metadata. A public photo returned a JPEG
 from `i.redd.it`. Two public Reddit test videos returned MP4s with audio and video
 streams from `renders.vxreddit.com`. The tested conversion route used the same
-Reddit-hosted input playlists across both redirects. The Worker only follows
-that observed route and uses the normal preview if it cannot obtain the MP4.
+Reddit-hosted input playlists across both redirects. The Worker follows only
+that observed route for vxReddit.
+
+RedditEZ can provide a second download source through EmbedEZ. The saver
+accepts its MP4 renderer for matching Reddit-hosted video and audio tracks
+with empty custom headers. It also accepts its observed redirect to a packaged
+Reddit MP4. The fallback stays within the 22-second Reddit download deadline.
+A public post that returned 404 from the vxReddit renderer yielded a 14.9 MB
+MP4 with video and audio through EmbedEZ. If both sources fail for a known
+video, the preview offers **Retry video**.
 
 ## Saved-media playback — 13 December 2026
 

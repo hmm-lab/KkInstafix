@@ -12,7 +12,7 @@ The production bot runs on free Cloudflare Workers and D1. The repository includ
 
 The bot has conservative daily database allowances and per-request safety budgets. It pauses new processing at its soft cap rather than enabling paid services. See [free-tier safeguards](cloudflare/README.md#free-tier-safeguards-in-231) for limits, shared-account caveats and pause behaviour.
 
-Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a second source for eligible Instagram and Facebook videos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
+Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a second source for eligible Instagram, Facebook and Reddit videos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
 
 ## Features
 
