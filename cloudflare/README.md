@@ -101,8 +101,9 @@ reposting an eligible link or processing `/repair`. Inline searches and edits
 can reuse an existing copy. A message with one link and fitting text can be
 delivered as a native Telegram photo, playable video or photo album. Its caption
 preserves surrounding text, formatting and the cleaned source link.
-Newly saved media includes the available title and description in the attachment
-caption and on the saved preview page. Captions are shortened to fit Telegram.
+Saved attachments and preview pages show up to 180 characters of context from
+the source post. Repeated descriptions, provider-added hashtags and RedditEZ
+attribution are removed. The sender's own caption and tags are preserved.
 The bot retains the original for `/undo`. If Telegram definitively rejects the
 attachment, the bot uses the normal link preview and shows the reason.
 Long captions and multi-link posts use the link preview and show
@@ -119,8 +120,10 @@ Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
 links with a specific carousel index preserve that selection through the normal
 preview. The saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
-comment links and text-only posts keep their normal previews. Reddit videos are
-saved when the verified renderer supplies a complete audio-and-video MP4. The cache accepts
+comment links and text-only posts keep their normal previews. Reddit video
+downloads try vxReddit first and use RedditEZ when the primary source fails
+and provider fallback is enabled. Both attempts share the 22-second deadline.
+The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
 Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's direct photo delivery has
 its own 5 MB limit. Larger saved photos can use the normal preview workflow.

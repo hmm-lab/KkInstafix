@@ -24,6 +24,7 @@ export async function makePost(msg,result,label,previous=null,appearance={}) {
       ...link, url,
       browserKey: Object.hasOwn(aliases, link.key) ? link.key : saved?.browserKey,
       repairAfter: saved?.previewKey === link.previewKey ? saved?.repairAfter : undefined,
+      videoExpected: saved?.videoExpected,
       ...(saved?.mediaStatus==='protected'?{mediaStatus:'protected'}:{}),
     };
   });
@@ -60,7 +61,7 @@ export async function postView(post,existingRender=null) {
       rendered.plain+='\n\n'+status;
       rendered.fallback={...rendered.fallback,text:rendered.fallback.text+'\n\n'+status};
     }
-    if(!saved&&status&&expectsVideo(selected.platform,selected.url)) {
+    if(!saved&&status&&(selected.videoExpected||expectsVideo(selected.platform,selected.url))) {
       keyboard.inline_keyboard.push([{text:'Retry video',callback_data:'a:media'}]);
     }
     if(post.links.length>1) {
@@ -244,7 +245,7 @@ export async function postCallback(query,store,tg,ctx={}) {
         return true;
       }
       let selected, fixed;
-      const requireVideo = expectsVideo(platform, link.url);
+      const requireVideo = link.videoExpected||expectsVideo(platform, link.url);
       // Three providers, with at most one verified redirect per provider.
       const attempted = candidates.slice(0, 3);
       for (const key of attempted) {

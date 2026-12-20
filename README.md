@@ -12,7 +12,7 @@ The production bot runs on free Cloudflare Workers and D1. The repository includ
 
 The bot has conservative daily database allowances and per-request safety budgets. It pauses new processing at its soft cap rather than enabling paid services. See [free-tier safeguards](cloudflare/README.md#free-tier-safeguards-in-231) for limits, shared-account caveats and pause behaviour.
 
-Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a second source for eligible Instagram and Facebook videos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
+Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a second source for eligible Instagram, Facebook and Reddit videos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
 
 ## Features
 
@@ -26,7 +26,7 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Strips tracking parameters even from links it doesn't rewrite (e.g. YouTube `?si=`, `utm_*`, `fbclid`), using a conservative list that leaves ambiguous keys like `s`/`ref` alone. Platform-specific tracking is also stripped for Amazon, eBay, AliExpress, LinkedIn, Pinterest, Apple Music, Vimeo, and SoundCloud.
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
 - Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. Videos of up to 40 MiB and albums of up to four photos are supported. New Cloudflare copies expire after 24 hours.
-- Includes supported Reddit media and carries the original post's title or description into saved previews.
+- Includes supported Reddit media and adds a short excerpt from the post to saved previews. Sender-written captions and hashtags are preserved.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
 - The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.

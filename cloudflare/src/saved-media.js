@@ -7,16 +7,18 @@ const MAX_IMAGE_BYTES=12*1024*1024;
 const MAX_VIDEO_BYTES=40*1024*1024;
 const DOWNLOAD_TIMEOUT_MS=26000;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
+const REDDIT_FIRST_SOURCE_TIMEOUT_MS=9000;
 const REDDIT_RENDERER='ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws';
 const MAX_FILES=119;
 const MAX_STORAGE_BYTES=MAX_FILES*MAX_VIDEO_BYTES;
 const MAX_ALBUM_FILES=4;
 const MAX_TELEGRAM_PHOTO_BYTES=5_000_000;
+const MAX_CONTEXT_LENGTH=180;
 const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
 const MEDIA_TYPES=new Set(['image/jpeg','image/png','image/webp','video/mp4']);
-const sources={instagram:['mbed','embeds'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx'],tiktok:['tnk','kk']};
+const sources={instagram:['mbed','embeds'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx','ez'],tiktok:['tnk','kk']};
 const mediaPaths={
   'mbedfx.app':/^\/_media\//,
   'facecot.com':/^\/media\//,
@@ -89,18 +91,51 @@ export function alternateTikTok(link) {
 }
 
 const entities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
-function cleanContext(value,limit) {
-  return (value??'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity,key)=>{
+function decodeContextText(value) {
+  return (typeof value==='string'?value.slice(0,2048):'').replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (entity,key)=>{
     if(key[0]!=='#')return entities[key.toLowerCase()]??entity;
     const code=key[1].toLowerCase()==='x'?parseInt(key.slice(2),16):Number(key.slice(1));
     return code>0&&code<=0x10ffff&&(code<0xd800||code>0xdfff)?String.fromCodePoint(code):entity;
-  }).replace(/[\u0000-\u001f\u007f\s]+/g,' ').trim().slice(0,limit).replace(/[\ud800-\udbff]$/,'');
+  });
+}
+
+function stripContextTags(value) {
+  // These are provider-supplied tags. A sender's message is formatted separately.
+  return (value??'').replace(/(?<![\p{L}\p{M}\p{N}_/#?=&])#[\p{L}_][\p{L}\p{M}\p{N}_]*/gu,'')
+    .replace(/[\u0000-\u001f\u007f\s]+/g,' ')
+    .replace(/^[\s·|•]+|[\s·|•]+$/g,'');
+}
+
+function shortContextText(value,limit) {
+  if(limit<=0)return '';
+  if(value.length<=limit)return value;
+  const excerpt=value.slice(0,limit-1).replace(/[\ud800-\udbff]$/,'');
+  const boundary=excerpt.lastIndexOf(' ');
+  const text=boundary>=Math.floor(limit*0.75)?excerpt.slice(0,boundary):excerpt.trimEnd();
+  return text.replace(/[…\s]+$/g,'')+'…';
+}
+
+function tidyContext(title,description) {
+  title=stripContextTags(title);
+  description=stripContextTags(description);
+  // RedditEZ repeats its community heading and author before the actual post text.
+  if(/^(?:r\/)?[\w-]+ \(@r\/[\w-]+\)$/i.test(title))title='';
+  description=description.replace(/^Posted in r\/[\w-]+ by u\/\S+\s+[·•]\s*/i,'');
+  const compare=value=>value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+  const titleKey=compare(title),descriptionKey=compare(description);
+  if(titleKey&&descriptionKey) {
+    if(titleKey===descriptionKey||titleKey.startsWith(descriptionKey+' '))description='';
+    else if(descriptionKey.startsWith(titleKey+' ')){title=description;description='';}
+  }
+  if(!title){title=description;description='';}
+  title=shortContextText(title,MAX_CONTEXT_LENGTH);
+  const remaining=MAX_CONTEXT_LENGTH-title.length-1;
+  return {title,description:remaining>=16?shortContextText(description,remaining):''};
 }
 
 function mediaContext(values) {
-  const title=cleanContext(values['og:title']||values['twitter:title'],120);
-  const description=cleanContext(values['og:description']||values['twitter:description'],320);
-  return {title,description:description===title?'':description};
+  return tidyContext(decodeContextText(values['og:title']||values['twitter:title']),
+    decodeContextText(values['og:description']||values['twitter:description']));
 }
 
 function encodeContext(context) {
@@ -111,37 +146,42 @@ function encodeContext(context) {
 function decodeContext(encoded) {
   try {
     const {title,description}=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))));
-    if(typeof title==='string'&&typeof description==='string')return {title,description};
+    if(typeof title==='string'&&typeof description==='string')return tidyContext(title,description);
   } catch {}
   return null;
 }
 
 export function savedMediaCaption(saved,html,textLength) {
   const available=Math.max(0,1024-textLength-2);
-  const context=[saved?.context?.title,saved?.context?.description].filter(Boolean).join('\n')
-    .slice(0,available).replace(/[\ud800-\udbff]$/,'').trimEnd();
+  if(available<16)return html;
+  const {title,description}=tidyContext(saved?.context?.title,saved?.context?.description);
+  const context=shortContextText([title,description].filter(Boolean).join('\n'),available);
   return context?escapeHTML(context)+'\n\n'+html:html;
 }
 
+function mediaUrl(raw,base) {
+  return new URL(raw.replaceAll('&amp;','&').replace(/&#(?:38|x26);/gi,'&'),base);
+}
+
 function approvedMedia(raw,base) {
-  const u=new URL(raw.replaceAll('&amp;','&').replace(/&#(?:38|x26);/gi,'&'),base);
+  const u=mediaUrl(raw,base);
   return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&
     Object.hasOwn(mediaPaths,u.hostname)&&mediaPaths[u.hostname].test(u.pathname)?u:null;
 }
 
-function redditPlaylist(value,pattern) {
+function redditTrackId(value,pattern) {
   const u=new URL(value);
   return u.origin==='https://v.redd.it'&&!u.username&&!u.password&&!u.search&&!u.hash?
     u.pathname.match(pattern)?.[1]:null;
 }
 
 async function redditVideo(raw,base,get) {
-  const relay=new URL(raw.replaceAll('&amp;','&').replace(/&#(?:38|x26);/gi,'&'),base);
+  const relay=mediaUrl(raw,base);
   if(relay.origin!=='https://vxreddit.com'||relay.username||relay.password||relay.pathname!=='/redditvideo.mp4'||relay.searchParams.size!==2)return null;
   const video=relay.searchParams.get('video_url'),audio=relay.searchParams.get('audio_url');
   if(!video||!audio)return null;
-  const id=redditPlaylist(video,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_\d+(?:_v\d+)?\.m3u8$/i);
-  if(!id||redditPlaylist(audio,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_AUDIO_\d+(?:_K)?(?:_v\d+)?\.m3u8$/i)!==id)return null;
+  const id=redditTrackId(video,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_\d+(?:_v\d+)?\.m3u8$/i);
+  if(!id||redditTrackId(audio,/^\/([a-z0-9]+)\/(?:CMAF|HLS)_AUDIO_\d+(?:_K)?(?:_v\d+)?\.m3u8$/i)!==id)return null;
 
   const output=`https://renders.vxreddit.com/${id}.mp4`;
   const cached=await get(output);
@@ -161,6 +201,29 @@ async function redditVideo(raw,base,get) {
   const destination=rendered.headers.get('Location');
   await rendered.body?.cancel();
   return rendered.status===307&&destination===output?get(output):null;
+}
+
+async function embedEzRedditVideo(raw,base,canonical,get) {
+  const url=mediaUrl(raw,base);
+  if(url.username||url.password||url.hash)return null;
+  if(url.origin==='https://proxy.embedez.com'&&url.pathname==='/render/video.mp4') {
+    const video=url.searchParams.get('videoUrl'),audio=url.searchParams.get('audioUrl');
+    if(url.searchParams.size!==3||url.searchParams.get('headers')!=='{}'||!video||!audio)return null;
+    const id=redditTrackId(video,/^\/([a-z0-9]+)\/(?:CMAF|DASH)_\d+(?:_v\d+)?\.mp4$/i);
+    if(!id||redditTrackId(audio,/^\/([a-z0-9]+)\/(?:CMAF|DASH)_AUDIO_\d+(?:_K)?(?:_v\d+)?\.mp4$/i)!==id)return null;
+    return get(url.href);
+  }
+  const search=url.pathname.match(/^\/api\/v2\/redirect\/(search_[a-f0-9]{24})$/)?.[1];
+  if(url.origin!=='https://embedez.com'||!search||canonical!=='https://embedez.com/embed/'+search||
+    url.searchParams.size!==1||url.searchParams.get('path')!=='content.media.0.source')return null;
+  const response=await get(url.href);
+  const location=response.headers.get('Location');
+  await response.body?.cancel();
+  if(![302,307].includes(response.status)||!location)return null;
+  const file=new URL(location);
+  if(file.origin!=='https://packaged-media.redd.it'||file.username||file.password||file.hash||
+    !/^\/[a-z\d]+\/pb\/m2-res_\d+p\.mp4$/i.test(file.pathname))return null;
+  return get(file.href);
 }
 
 async function checkedFile(response,video,signal) {
@@ -256,13 +319,15 @@ async function instagramAlbum(source,target,get,signal,slots) {
   if(!images.length)return null;
   const files=await imageFiles(images.map(item=>item.url),target,get,signal,slots);
   if(!files.length)return null;
-  const title=cleanContext(typeof post.title==='string'?post.title:'',120);
-  const description=cleanContext(typeof post.text==='string'?post.text:'',320);
-  return {files,context:{title,description:description===title?'':description}};
+  const context=tidyContext(decodeContextText(post.title),decodeContextText(post.text));
+  return {files,context};
 }
 
-async function download(source,platform,provider,net,signal,slots) {
-  const target=fixedFor(platform==='tiktok'&&provider==='kk'?alternateTikTokSource(source):source,platform,provider).preview;
+async function download(source,platform,provider,net,signal,slots,evidence) {
+  const redditFallback=platform==='reddit'&&provider==='ez';
+  // Use the canonical landing URL from RedditEZ to leave time for the video fetch.
+  const target=redditFallback?'https://embedez.com/download?q=https://reddit.com'+new URL(source).pathname:
+    fixedFor(platform==='tiktok'&&provider==='kk'?alternateTikTokSource(source):source,platform,provider).preview;
   const get=url=>net(url,{redirect:'manual',signal,
     headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
   if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
@@ -283,8 +348,9 @@ async function download(source,platform,provider,net,signal,slots) {
   const {body}=await prefix(card.body,32768);
   const gallery=[];
   const values=openGraph(body,platform==='reddit'?gallery:undefined);
-  const requireVideo=expectsVideo(platform,source);
   const video=values['og:video:secure_url']||values['og:video:url']||values['og:video']||values['twitter:player:stream'];
+  const requireVideo=expectsVideo(platform,source)||evidence.video||redditFallback;
+  if(platform==='reddit'&&video&&usableMetadata(body,'text/html',true,values))evidence.video=true;
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
   if(requireVideo&&!video&&image)return {status:'thumbnail'};
   if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};
@@ -296,7 +362,8 @@ async function download(source,platform,provider,net,signal,slots) {
   const raw=video||image;
   const url=approvedMedia(raw,target);
   let media;
-  if(platform==='reddit'&&video)media=await redditVideo(raw,target,get);
+  if(redditFallback&&video)media=await embedEzRedditVideo(raw,target,values['og:url'],get);
+  else if(platform==='reddit'&&video)media=await redditVideo(raw,target,get);
   else if(url&&mediaMatch(url,platform,source)) {
     media=await get(url.href);
     if(platform==='tiktok')media=await tiktokFile(media,url.href,get);
@@ -305,7 +372,7 @@ async function download(source,platform,provider,net,signal,slots) {
   return file.response?{files:[file],context}:file;
 }
 
-async function acquire(source,platform,net,slots,fallback) {
+async function acquire(source,platform,net,slots,fallback,evidence) {
   const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
   const providers=fallback?sources[platform]:sources[platform].slice(0,1);
   let status='source';
@@ -313,10 +380,11 @@ async function acquire(source,platform,net,slots,fallback) {
     // Leave time for the second provider without extending the original deadline.
     const first=providers.length>1&&provider===providers[0];
     const early=new AbortController();
-    const timer=first?setTimeout(()=>early.abort(),14000):null;
+    const firstTimeout=platform==='reddit'?REDDIT_FIRST_SOURCE_TIMEOUT_MS:14000;
+    const timer=first?setTimeout(()=>early.abort(),firstTimeout):null;
     const abort=first?AbortSignal.any([deadline,early.signal]):deadline;
     try {
-      const result=await download(source,platform,provider,net,abort,slots);
+      const result=await download(source,platform,provider,net,abort,slots,evidence);
       if(result.files||result.status==='protected')return result;
       if(result.status!=='source')status=result.status;
     } catch {
@@ -404,7 +472,9 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
         }
         const slots=MAX_FILES-listing.objects.length+(expired?1:0);
         await onDownload?.();
-        const media=await acquire(source,link.platform,net,slots,fallback);
+        const evidence={video:!!link.videoExpected};
+        const media=await acquire(source,link.platform,net,slots,fallback,evidence);
+        if(evidence.video)link.videoExpected=true;
         if(!media.files)return unavailable(media.status);
         const expires=now+RETENTION;
         const metadata={expires:String(expires),context:encodeContext(media.context)};
