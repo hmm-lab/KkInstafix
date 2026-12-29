@@ -349,6 +349,33 @@ A public post that returned 404 from the vxReddit renderer yielded a 14.9 MB
 MP4 with video and audio through EmbedEZ. If both sources fail for a known
 video, the preview offers **Retry video**.
 
+## Direct Reddit post URLs
+
+The public `redd.it/fcim8n` share resolved to `www.reddit.com/comments/fcim8n`.
+vxReddit returned video metadata for this path without a subreddit and for a
+second public post. Both cards declared `og:type=video.other`. The local
+playback check recovered the second post through the existing EmbedEZ fallback
+after a 404 from the primary renderer. Its 14,899,312-byte MP4 had video and
+audio. Offline tests also remove the stream URL to check that a declared
+video cannot silently become a photo. No new renderer was added.
+
+## TikTok playback and short shares — 28 December 2026
+
+The previous public short link `ZNew2Xa1j` redirected to the TikTok homepage.
+The bot used to cache that result and replace the post with the home URL.
+The offline regression test now covers this response, including the cleaned
+click target and undo. The replacement live fixture `ZGdX34HQg` redirected
+to video `7708770474159033608`. The built Worker saved a 2,151,657-byte
+MP4 with video and audio in the local playback test.
+
+KKTikTok returned `v19.tiktokcdn-us.com` for videos `7340835370520759595`
+and `7266997617014426922`. Both downloads had H.264 video and AAC audio
+according to ffprobe. The saver accepts this exact host on the existing
+HTTPS clip path. No wildcard CDN, extra provider or scheduled probe was
+added. The EmbedEZ error card for the old sample included a generic image
+and an encoded apostrophe in its failure title. It no longer counts as
+successful metadata. These checks used simulated Telegram delivery.
+
 ## Saved-media playback — 13 December 2026
 
 | Platform | Saved-media sources | Evidence |

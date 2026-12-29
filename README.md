@@ -22,11 +22,13 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Multi-link support: messages with more than one link get all links fixed.
 - Supports captioned media posts with links.
 - Short-link expansion: `vm.tiktok.com`, `redd.it`, `b23.tv`, etc. are followed to the real URL first (`youtu.be` and YouTube Shorts/Live are rewritten by path, no network).
-- TikTok reposts and inline shares open in TikTokEZ for viewers whose networks block TikTok. Preview choices control the card displayed in Telegram.
+- TikTok reposts and inline shares open in TikTokEZ for viewers whose networks block TikTok. If a TikTok share redirects to a login page or homepage, the Worker keeps the share code. Preview choices control the card displayed in Telegram.
 - Strips tracking parameters even from links it doesn't rewrite (e.g. YouTube `?si=`, `utm_*`, `fbclid`), using a conservative list that leaves ambiguous keys like `s`/`ref` alone. Platform-specific tracking is also stripped for Amazon, eBay, AliExpress, LinkedIn, Pinterest, Apple Music, Vimeo, and SoundCloud.
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
-- Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. Videos of up to 40 MiB and albums of up to four photos are supported. New Cloudflare copies expire after 24 hours.
-- Includes supported Reddit media and adds a short excerpt from the post to saved previews. Sender-written captions and hashtags are preserved.
+- Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. The Worker supports videos up to 40 MiB, single photos up to 10 MB and albums of up to four photos. New Cloudflare copies expire after 24 hours.
+- If Telegram reports that it could not fetch the file URL, the Worker can upload the saved file directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
+- **Open saved copy** shows a mobile player or photo gallery, the UTC expiry time and a download link for each file.
+- Includes supported Reddit media from full post links and resolved `redd.it` shares. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
 - The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.

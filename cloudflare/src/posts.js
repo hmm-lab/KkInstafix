@@ -61,7 +61,8 @@ export async function postView(post,existingRender=null) {
       rendered.plain+='\n\n'+status;
       rendered.fallback={...rendered.fallback,text:rendered.fallback.text+'\n\n'+status};
     }
-    if(!saved&&status&&(selected.videoExpected||expectsVideo(selected.platform,selected.url))) {
+    const retrySaved=saved?.type==='video/mp4'&&selected.mediaStatus==='telegram';
+    if(retrySaved||(!saved&&status&&(selected.videoExpected||expectsVideo(selected.platform,selected.url)))) {
       keyboard.inline_keyboard.push([{text:'Retry video',callback_data:'a:media'}]);
     }
     if(post.links.length>1) {
@@ -138,6 +139,7 @@ export async function applyOperation(op,store,tg,ctx={}) {
       const ids=await store.telegramMediaIds(saved.key,saved.expires).catch(()=>null);
       const result=await tg.sendSavedMedia(op.chat_id,saved,savedMediaCaption(saved,html,fallback.text.length),
         {},key=>ctx.media.bucket.get(key),ids,op.bot_msg_id);
+      if(ids&&!result.reused)await store.forgetTelegramMedia(saved.key,saved.expires).catch(()=>{});
       delete post.nativeAction;
       if(result.messages) {
         post.nativeIds=[op.bot_msg_id];
@@ -145,6 +147,7 @@ export async function applyOperation(op,store,tg,ctx={}) {
         if(!result.reused&&typeof id==='string'&&id&&id.length<=512)
           await store.rememberTelegramMedia(saved.key,saved.expires,[id]).catch(()=>{});
       } else {
+        post.links[post.preview_index].mediaStatus='telegram';
         await editPost(tg,op.chat_id,op.bot_msg_id,await postView(post));
       }
       op={...op,desired_json:JSON.stringify(post)};
@@ -220,7 +223,9 @@ export async function postCallback(query,store,tg,ctx={}) {
           if(view.fallback?.text.length<=1024)post.nativeAction='upgrade';
         }
         const updated=await applyOperation(await store.prepareOperation(opid,chat,msg.message_id,post,'callback'),store,tg,ctx);
-        await resultNotice(updated.nativeIds?'Video ready.':'Saved copy ready. Use Open saved copy to play it.');return true;
+        const rejected=updated.links[updated.preview_index]?.mediaStatus==='telegram';
+        await resultNotice(updated.nativeIds?'Video ready.':rejected?'Telegram rejected the video. Open the saved copy or try again.':
+          'Saved copy ready. Use Open saved copy to play it.');return true;
       }
       if(link.mediaStatus==='protected') {
         await applyOperation(await store.prepareOperation(opid,chat,msg.message_id,post,'callback'),store,tg,ctx);

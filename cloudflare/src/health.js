@@ -25,12 +25,13 @@ export const OBSERVATION_SAMPLES={
 export {quarantined,pickHealthy,eligibleAlternatives,healthLabel} from './provider-policy.js';
 const videoType = /^video\//i;
 const mediaType = /^(video|image|audio)\//i;
+const tiktokVideoHosts=new Set(['v16m.tiktokcdn-us.com','v16m-default.tiktokcdn-us.com','v19.tiktokcdn-us.com']);
+export const isTikTokVideoHost=host=>tiktokVideoHosts.has(host);
 const redirectHosts = new Map([
   ['zzinstagram.com', 'hhinstagram.com'],
   ['xeezz.com', 'embedez.com'],
   ['tiktokez.com', 'embedez.com'],
   ['redditez.com', 'embedez.com'],
-  ['kktiktok.com', 'v16m.tiktokcdn-us.com'],
 ]);
 
 export function expectsVideo(platform, raw) {
@@ -68,10 +69,11 @@ export function openGraph(body, images) {
 export function usableMetadata(body,type='text/html',requireVideo=false,values) {
   if(mediaType.test(type))return !requireVideo||videoType.test(type);
   values??=openGraph(body);
-  const title=(values['og:title']||values['twitter:title']||'').trim();
+  const title=(values['og:title']||values['twitter:title']||'').trim().replace(/&#(?:0*39|x0*27);|&apos;|’/gi,"'");
   const description=(values['og:description']||values['twitter:description']||'').replace(/&#(?:0*39|x0*27);|&apos;|’/gi, "'");
   const video=values['og:video']||values['og:video:url']||values['og:video:secure_url']||values['twitter:player:stream'];
   if(/^(?:fxinstagram|embed fixer|embed fixes|embedez)$/i.test(title)&&!video)return false;
+  if(/^couldn't load this post\s*\|\s*embedez$/i.test(title))return false;
   if(/^(?:fix instagram embeds|furtrack)$/i.test(title)&&/^post not found\b/i.test(description))return false;
   if (/^embeds\.now$/i.test(title)&&/^(?:sorry, this link couldn't be loaded|this doesn't exist anymore, is private)\b/i.test(description)) return false;
   if (/^instagramfix$/i.test(title)&&/^sorry, this post couldn't be loaded\b/i.test(description)) return false;
@@ -95,7 +97,8 @@ export async function probeURL(url,net=fetch,requireVideo=false) {
         const location=response.headers.get('location');
         const next=location?new URL(location,current):null;
         const host=next?.hostname.replace(/^www\./,'');
-        const knownRedirect = next&&host===redirectHosts.get(origin)&&(host!=='embedez.com'||next.pathname==='/download');
+        const knownRedirect = next&&(origin==='kktiktok.com'?isTikTokVideoHost(next.hostname):
+          host===redirectHosts.get(origin)&&(host!=='embedez.com'||next.pathname==='/download'));
         if(hop===0&&next?.protocol==='https:'&&!next.port&&!next.username&&!next.password&&
             (host===origin||knownRedirect)){current=next.href;continue;}
         return {status,kind:'uncertain',evidence:'redirect_needs_review'};

@@ -1,5 +1,6 @@
-import {expectsVideo,openGraph,prefix,usableMetadata} from './health.js';
+import {expectsVideo,isTikTokVideoHost,openGraph,prefix,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
+import {savedPage} from './saved-page.js';
 import {hash,hex,readBounded} from './security.js';
 
 const MAX_IMAGE_BYTES=12*1024*1024;
@@ -27,8 +28,6 @@ const mediaPaths={
   'i.redd.it':/^\/[\w-]+\.(?:jpe?g|png|webp)$/i,
   'embeds.now':/^\/media\/(?:ig\/[\w-]+\/\d+|mx\/facebook-[\w~-]+)\.mp4$/,
   'tnktok.com':/^\/generate\/video\/\d+\.mp4$/,
-  'v16m.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
-  'v16m-default.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
 };
 const contentType=r=>(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
 const clock=()=>Math.floor(Date.now()/1000);
@@ -56,8 +55,9 @@ function identity(link) {
     if(['/watch','/photo'].includes(path)&&/^\d+$/.test(id??''))return {id:'fb:'+path+':'+id,source:`https://facebook.com${path}/?${parameter}=${id}`};
   }
   if(link.platform==='reddit'&&(host==='reddit.com'||host.endsWith('.reddit.com')||host==='redlib.org')) {
-    const gallery=path.match(/^\/gallery\/([a-z0-9]+)$/i);
-    if(gallery)return {id:'reddit:'+gallery[1].toLowerCase(),source:'https://www.reddit.com/comments/'+gallery[1]+'/'};
+    // redd.it shares resolve to /comments/<post ID> without a subreddit.
+    const bare=path.match(/^\/(?:gallery|comments)\/([a-z0-9]+)$/i);
+    if(bare)return {id:'reddit:'+bare[1].toLowerCase(),source:'https://www.reddit.com/comments/'+bare[1]+'/'};
     const post=path.match(/^\/r\/([\w]+)\/comments\/([a-z0-9]+)(?:\/[\w-]+)?$/i);
     if(post)return {id:'reddit:'+post[2].toLowerCase(),source:`https://www.reddit.com/r/${post[1]}/comments/${post[2]}/`};
   }
@@ -165,8 +165,9 @@ function mediaUrl(raw,base) {
 
 function approvedMedia(raw,base) {
   const u=mediaUrl(raw,base);
-  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&
-    Object.hasOwn(mediaPaths,u.hostname)&&mediaPaths[u.hostname].test(u.pathname)?u:null;
+  if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
+  if(isTikTokVideoHost(u.hostname))return /^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/.test(u.pathname)?u:null;
+  return Object.hasOwn(mediaPaths,u.hostname)&&mediaPaths[u.hostname].test(u.pathname)?u:null;
 }
 
 function redditTrackId(value,pattern) {
@@ -241,6 +242,7 @@ async function checkedFile(response,video,signal) {
 
 function mediaMatch(url,platform,source) {
   const id=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+  if(isTikTokVideoHost(url.hostname))return platform==='tiktok';
   if(url.hostname==='embeds.now') {
     if(platform==='instagram')return url.pathname.startsWith('/media/ig/'+id+'/');
     if(platform==='facebook') {
@@ -257,7 +259,7 @@ async function tiktokFile(response,target,get) {
   const location=response.headers.get('Location');
   await response.body?.cancel();
   const url=location&&approvedMedia(location,target);
-  return url&&['v16m.tiktokcdn-us.com','v16m-default.tiktokcdn-us.com'].includes(url.hostname)?get(url.href):null;
+  return url&&isTikTokVideoHost(url.hostname)?get(url.href):null;
 }
 
 async function galleryFile(url,get,signal) {
@@ -349,8 +351,13 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   const gallery=[];
   const values=openGraph(body,platform==='reddit'?gallery:undefined);
   const video=values['og:video:secure_url']||values['og:video:url']||values['og:video']||values['twitter:player:stream'];
+  // A video card can have only a poster while its render is unavailable.
+  // Keep that evidence for the alternate source and subsequent retries.
+  if(platform==='reddit'&&(/^video(?:\.|$)/i.test(values['og:type']??'')||
+      /^video\//i.test(values['og:video:type']??'')||(video&&usableMetadata(body,'text/html',true,values)))) {
+    evidence.video=true;
+  }
   const requireVideo=expectsVideo(platform,source)||evidence.video||redditFallback;
-  if(platform==='reddit'&&video&&usableMetadata(body,'text/html',true,values))evidence.video=true;
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
   if(requireVideo&&!video&&image)return {status:'thumbnail'};
   if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};
@@ -532,18 +539,11 @@ export async function serveSavedMedia(request,env) {
     if(object?.customMetadata?.expires!==expires||!MEDIA_TYPES.has(type))return notFound();
     const headers={'Cache-Control':`public, max-age=${Math.min(300,seconds)}`,'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     if(!file) {
-      const media=escapeHTML(new URL(url.pathname+'/file',env.WEBHOOK_URL).href);
-      const video=type==='video/mp4';
-      const context=decodeContext(object.customMetadata.context);
-      const title=escapeHTML(context?.title||(video?'Saved video':'Saved image'));
-      const description=escapeHTML(context?.description??'');
-      const descriptionTag=description?`<meta property="og:description" content="${description}">`:'';
-      const meta=video?`<meta property="og:video" content="${media}"><meta property="og:video:type" content="video/mp4">`:`<meta property="og:image" content="${media}">`;
+      const media=new URL(url.pathname+'/file',env.WEBHOOK_URL).href;
       const album=request.method==='GET'?await Promise.all(albumKeys(object).map(async child=>
-        escapeHTML(await signedUrl({origin:env.WEBHOOK_URL},child,expires,cryptoKey)+'/file'))):[];
-      const player=video?`<video controls playsinline src="${media}"></video>`:
-        [media,...album].map((url,index)=>`<p><img src="${url}" alt="Saved image ${index+1}" width="720"></p>`).join('');
-      return new Response(request.method==='HEAD'?null:`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><meta property="og:title" content="${title}">${descriptionTag}${meta}</head><body><h1>${title}</h1>${description?`<p>${description}</p>`:''}${player}</body></html>`,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; media-src 'self'; img-src 'self'; frame-ancestors 'none'"}});
+        await signedUrl({origin:env.WEBHOOK_URL},child,expires,cryptoKey)+'/file')):[];
+      return savedPage({head:request.method==='HEAD',headers,media,album,video:type==='video/mp4',expires,
+        context:decodeContext(object.customMetadata.context)});
     }
     const partial=!head&&range&&object.range;
     if(partial)headers['Content-Range']=`bytes ${partial.offset}-${partial.offset+partial.length-1}/${object.size}`;

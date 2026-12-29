@@ -65,7 +65,11 @@ See the [public post checks](PROVIDER_REVIEW.md#instagram-and-facebook-provider-
 TikTok links in reposts and inline shares open on `tiktokez.com`, which serves
 public posts through EmbedEZ. Changing the Telegram preview provider keeps
 the same clickable link. The bot tries to expand short links first. If
-expansion fails it uses the equivalent TikTokEZ share route. Retry or `/refresh`
+expansion fails it uses the equivalent TikTokEZ share route. When TikTok,
+Instagram or Reddit redirects a share to a homepage, sign-in page or unrelated
+site, the Worker keeps the original share path and skips caching the redirect.
+It stops at a valid post URL, avoiding an extra page fetch on the same host.
+Retry or `/refresh`
 also updates the clickable link on an older repost when it edits that message.
 `/clean` follows its tracking-only policy. See the
 [browser checks](PROVIDER_REVIEW.md#tiktok-browser-click-through).
@@ -123,10 +127,21 @@ preview. The saver skips spoiler links, unknown hosts and unapproved redirects. 
 comment links and text-only posts keep their normal previews. Reddit video
 downloads try vxReddit first and use RedditEZ when the primary source fails
 and provider fallback is enabled. Both attempts share the 22-second deadline.
+The resolved `/comments/<id>` link from `redd.it` and the full subreddit post
+reuse one saved file. If the provider declares a video but supplies only a
+poster, the bot keeps looking for the video. A failed attempt offers **Retry
+video**. Regular photo posts and galleries keep their image delivery.
 The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
-Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's direct photo delivery has
-its own 5 MB limit. Larger saved photos can use the normal preview workflow.
+Videos above 20 MB and single photos over 5 MB through 10 MB stream from R2
+as multipart uploads. Larger photos use a link preview. The 5 MB per-photo
+limit for albums stays in place. Single attachments below the
+[Telegram URL limits](https://core.telegram.org/bots/api#sending-files)
+try a URL first. If Telegram explicitly rejects the URL download, the Worker
+can read the same file from R2 and upload it once within the 25-second delivery
+window. This costs at most one extra R2 read and one extra Telegram request.
+The provider is not contacted again. Size, content type and expiration must
+still match the saved copy.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
 allows a burst of three acquisition attempts across all chats, replenishes one
@@ -136,10 +151,16 @@ acquisition may try two sources within 26 seconds for Instagram, Facebook and
 TikTok videos. The first source gets up to 14 seconds to supply headers.
 `/status` reports a five-minute cached R2 usage snapshot. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
+The saved page fits phone screens, shows the expiry time in UTC and offers
+a download for each file. It reuses the same signed URLs, loads later album
+images lazily and runs without scripts, external fonts or third-party assets.
+Files downloaded to a device remain there after the link expires.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
 saved file expires. A definitive rejection of a cached ID permits a fresh
-upload. Uncertain delivery preserves the original Telegram message.
+upload. A rejected video can be retried on the same message while the saved
+copy is available. Timeouts, malformed responses and partial or duplicate
+album receipts leave the original Telegram message in place without resending.
 
 Recovery records follow the detected one-day Telegram auto-delete timer,
 with seven days used for other chats. Admins can choose `/retention auto`,
@@ -161,7 +182,10 @@ Run `npm run build --prefix cloudflare` and
 `npm run test:media:live --prefix cloudflare` with `ffprobe` installed.
 This opt-in check uses real public provider responses, the built Worker and
 temporary local D1/R2 stores. It checks the approximately 22 MB Instagram Reel,
-an Instagram album, a Facebook Reel, Reddit audio and a TikTok short link.
+an Instagram album, a Facebook Reel, Reddit audio and a TikTok short link
+with audio. When a sample share expires, verify a fresh public short link and
+its matching video ID before updating the fixture. Keep expired-link handling
+covered by the offline tests.
 In the designated Telegram staging chat, send the same fixtures, play the videos
 including Reddit audio, and check the album and proxy link before promoting.
 

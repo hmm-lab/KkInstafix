@@ -16,6 +16,7 @@ const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
 const progressText='⏳ Preparing your preview…';
 let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false,sendGatewayError=false,deleteDenied=false;
+let telegramResponse;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -26,13 +27,15 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
       const method=url.pathname.split('/').at(-1);
       let body;
       if(request.headers.get('content-type')?.startsWith('multipart/form-data')) {
-        const form=await request.formData(),attachment=form.get('video');
-        body={caption:form.get('caption'),chat_id:form.get('chat_id'),parse_mode:form.get('parse_mode'),
-          supports_streaming:form.get('supports_streaming'),upload:{name:attachment.name,size:attachment.size,type:attachment.type,
+        const form=await request.formData(),attachment=form.get('video')??form.get('photo');
+        body={...Object.fromEntries([...form].filter(([,value])=>typeof value==='string')),
+          upload:{name:attachment.name,size:attachment.size,type:attachment.type,
             prefix:[...new Uint8Array(await attachment.slice(0,16).arrayBuffer())],last:[...new Uint8Array(await attachment.slice(-1).arrayBuffer())]}};
       } else body=await request.json();
       const call={method,body};
       methods.push(call);
+      const override=telegramResponse?.(method,body);
+      if(override)return override;
       const messageId=200+100*id+methods.length;
       if(method==='sendVideo'&&nativeDelay)await new Promise(resolve=>setTimeout(resolve,nativeDelay));
       if(fileIdError&&body.video==='video-file-id')return Response.json({ok:false,error_code:400,description:'Invalid file id'});
@@ -89,7 +92,21 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   const expires=Number(saved.pathname.split('/')[4]);
   assert.ok(expires>Math.floor(Date.now()/1000)+86390&&expires<=Math.floor(Date.now()/1000)+86400);
   const html=await request(saved.pathname);
-  assert.match(await html.text(),/property="og:video".*<video controls/s);
+  const page=await html.text();
+  assert.match(page,/property="og:video".*<video controls/s);
+  assert.match(page,/name="viewport" content="width=device-width/);
+  assert.match(page,/preload="metadata"/);
+  assert.ok(page.includes('download href="'+saved.href+'/file"'));
+  assert.ok(page.includes('datetime="'+new Date(expires*1000).toISOString()+'">Expires '));
+  const nonce=page.match(/<style nonce="([0-9a-f]{32})">/)[1];
+  const policy=html.headers.get('Content-Security-Policy');
+  assert.ok(policy.includes("style-src 'nonce-"+nonce+"'"));
+  assert.ok(policy.includes("default-src 'none'"));
+  assert.doesNotMatch(page,/<script\b/i);
+  assert.equal(html.headers.get('Referrer-Policy'),'no-referrer');
+  const head=await request(saved.pathname,'HEAD');
+  assert.equal(head.status,200);
+  assert.equal(await head.text(),'');
   const fetched=await request(saved.pathname+'/file');
   assert.equal(fetched.headers.get('content-type'),'video/mp4');
   assert.deepEqual(new Uint8Array(await fetched.arrayBuffer()),video);
@@ -340,6 +357,44 @@ test('Reddit uses the second renderer when the first one cannot deliver the vide
   }
 });
 
+test('Reddit video cards with only a poster use the second source or keep Retry video',async()=>{
+  const poster='https://i.redd.it/poster.jpg';
+  const clip='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({
+    videoUrl:'https://v.redd.it/sample/CMAF_720.mp4',audioUrl:'https://v.redd.it/sample/CMAF_AUDIO_128.mp4',headers:'{}',
+  });
+  for(const [index,[field,value]] of [['og:type','video.other'],['og:video:type','video/mp4']].entries()){
+    await resetBurst();
+    downloads.length=0;
+    mediaResponse=u=>{
+      if(u.hostname==='vxreddit.com')return new Response('<meta property="og:title" content="A clip">'+
+        '<meta property="'+field+'" content="'+value+'"><meta property="og:image" content="'+poster+'">',{headers:{'Content-Type':'text/html'}});
+      if(u.hostname==='embedez.com')return index===0?card('og:video',clip):card('og:image',poster);
+      if(u.href===clip)return file(video,'video/mp4');
+      return file(image,'image/jpeg');
+    };
+    try {
+      const sent=await post('https://www.reddit.com/r/videos/comments/poster'+index+'/clip/',-690-index);
+      assert.ok(!downloads.includes(poster));
+      if(index===0) {
+        assert.equal(downloads.at(-1),clip);
+        assert.equal(sent.supports_streaming,true);
+        downloads.length=0;
+        const alias=await post('https://www.reddit.com/comments/poster0/',-693);
+        assert.equal(alias.video,sent.video);
+        assert.deepEqual(downloads,[]);
+        mediaResponse=()=>new Response(null,{status:301,headers:{Location:'https://www.reddit.com/comments/poster0'}});
+        const short=await post('https://redd.it/poster0',-694);
+        assert.equal(short.video,sent.video);
+        assert.deepEqual(downloads,['https://redd.it/poster0']);
+      } else {
+        assert.match(sent.text,/thumbnail/);
+        assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+        assert.equal(downloads.length,2);
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
 test('RedditEZ can return a packaged video, with no redirect outside the Reddit media host',async()=>{
   const searchId='search_'+'abc123'.repeat(4);
   const relay='https://embedez.com/api/v2/redirect/'+searchId+'?path=content.media.0.source';
@@ -428,6 +483,50 @@ test('a TikTok short link becomes native media, with two usable proxy paths on f
   } finally {nativeError=undefined;mediaResponse=undefined;}
 });
 
+test('a TikTok homepage redirect keeps the share code in the group, /clean and undo',async()=>{
+  const raw='https://vm.tiktok.com/ZNew2Xa1j/?_t=private';
+  const chat=-641;
+  downloads.length=0;
+  mediaResponse=()=>new Response(null,{status:302,headers:{Location:'https://www.tiktok.com/?_r=1'}});
+  try {
+    const sent=await post(raw,chat);
+    assert.equal(sent.link_preview_options.url,'https://vm.tiktokez.com/ZNew2Xa1j/');
+    assert.match(sent.text,/href="https:\/\/vm\.tiktokez\.com\/ZNew2Xa1j\/"/);
+    assert.doesNotMatch(sent.text,/private/);
+    const botId=methods.find(m=>m.method==='sendMessage').result.message_id;
+    const clean=await post('/clean '+raw,chat);
+    assert.match(clean.text,/https:\/\/vm\.tiktok\.com\/ZNew2Xa1j\//);
+    assert.doesNotMatch(clean.text,/private/);
+    assert.equal((await post('/undo',chat,{reply_to_message:{message_id:botId}})).text,raw);
+    assert.deepEqual(downloads,[raw,raw]);
+  } finally {mediaResponse=undefined;}
+});
+
+test('TikTok downloads follow the observed v19 clip path and reject unrelated redirects',async()=>{
+  const valid='https://v19.tiktokcdn-us.com/abc/123/video/tos/useast5/clip/?token=temporary';
+  for(const [index,location] of [valid,valid.replace('.com/','.com.example.org/'),
+    valid.replace('/video/tos/','/unrelated/'),valid.replace('.com/','.com:8443/')].entries()){
+    await resetBurst();
+    downloads.length=0;
+    mediaResponse=u=>{
+      if(u.hostname==='tnktok.com')return new Response(null,{status:403});
+      if(u.hostname==='kktiktok.com')return new Response(null,{status:302,headers:{Location:location}});
+      return file(video,'video/mp4');
+    };
+    try {
+      const result=await post('https://www.tiktok.com/@creator/video/300'+index,-642-index);
+      if(location===valid){
+        assert.ok(result.supports_streaming);
+        assert.equal(downloads.at(-1),valid);
+        assert.doesNotMatch(JSON.stringify(result),/token=temporary/);
+      } else {
+        assert.equal(downloads.length,2);
+        assert.ok(result.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
 test('valid Instagram carousels and Reddit galleries send up to four photos with context',async()=>{
   const ig='https://instagram.com/p/Carousel/';
   const reddit='https://www.reddit.com/r/pics/comments/galleryid/a_gallery/';
@@ -450,7 +549,10 @@ test('valid Instagram carousels and Reddit galleries send up to four photos with
       assert.equal(album.media[1].caption,undefined);
       for(const item of album.media)assert.equal((await request(new URL(item.media).pathname)).status,200);
       const page=await request(new URL(album.media[0].media).pathname.replace(/\/file$/,''));
-      assert.equal((await page.text()).match(/<img /g).length,4);
+      const gallery=await page.text();
+      assert.equal(gallery.match(/<img /g).length,4);
+      assert.equal(gallery.match(/loading="lazy"/g).length,3);
+      assert.deepEqual([...gallery.matchAll(/<a download href="([^"]+)"/g)].map(match=>match[1]),album.media.map(m=>m.media));
       const undo=await post('/undo',chat,{reply_to_message:{message_id:replies[2].message_id}});
       assert.match(undo.text,/Photos from today/);
       const repeated=await post(url,chat-10);
@@ -475,6 +577,107 @@ test('a Telegram file ID avoids another copy and recovers if Telegram rejects th
     assert.deepEqual(methods.filter(call=>call.method==='sendVideo').map(call=>call.body.video),['video-file-id',first.video]);
     assert.deepEqual(downloads,[]);
   } finally {returnFileIds=false;fileIdError=false;mediaResponse=undefined;}
+});
+
+test('a failed Telegram URL fetch streams the same file once with the original topic, reply and caption',async()=>{
+  await resetBurst();
+  const url='https://instagram.com/reel/DirectUpload/';
+  downloads.length=0;
+  mediaResponse=reelResponse;
+  returnFileIds=true;
+  telegramResponse=(method,body)=>method==='sendVideo'&&body.video?.startsWith('https://')?
+    Response.json({ok:false,error_code:400,description:'Bad Request: failed to get HTTP URL content'},{status:400}):null;
+  try {
+    await post('My note #Friends '+url,-650,{message_thread_id:42,reply_to_message:{message_id:37}});
+    const attempts=methods.filter(m=>m.method==='sendVideo');
+    assert.equal(attempts.length,2);
+    const [first,second]=attempts.map(m=>m.body);
+    assert.match(first.video,/\/file$/);
+    assert.deepEqual(second.upload.prefix,[...video]);
+    assert.equal(second.caption,first.caption);
+    assert.match(second.caption,/My note #Friends/);
+    assert.equal(second.message_thread_id,'42');
+    assert.deepEqual(JSON.parse(second.reply_parameters),first.reply_parameters);
+    assert.equal(second.disable_notification,'true');
+    assert.equal(methods.some(m=>m.method==='sendMessage'),false);
+    assert.equal((await post(url,-651)).video,'video-file-id');
+    assert.equal(downloads.length,2);
+  } finally {telegramResponse=undefined;mediaResponse=undefined;returnFileIds=false;}
+});
+
+test('single photos use URL, multipart and saved-link delivery at the Telegram size boundaries',async()=>{
+  for(const [index,size] of [5_000_000,5_000_001,10_000_000,10_000_001].entries()) {
+    await resetBurst();
+    const bytes=new Uint8Array(size);
+    bytes.set(image);
+    mediaResponse=u=>u.hostname==='fxtwitter.com'?card('og:image','https://pbs.twimg.com/media/test.jpg'):file(bytes,'image/jpeg');
+    try {
+      const sent=await post('Sunset https://x.com/photographer/status/992'+index,-660-index);
+      if(size===5_000_000)assert.match(sent.photo,/\/file$/);
+      else if(size<=10_000_000){
+        assert.equal(sent.upload.name,'photo.jpg');
+        assert.equal(sent.upload.type,'image/jpeg');
+        assert.equal(sent.upload.size,size);
+        assert.equal(sent.supports_streaming,undefined);
+        assert.match(sent.caption,/Sunset/);
+      } else {
+        assert.ok(!methods.some(m=>m.method==='sendPhoto'));
+        assert.match(sent.text,/too large/);
+        assert.equal(sent.reply_markup.inline_keyboard[0][0].text,'Open saved copy');
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
+test('incomplete confirmations never trigger a second send, source deletion or replay',async()=>{
+  for(const [index,response] of [
+    ()=>new Response('gateway error',{status:400}),
+    ()=>Response.json({ok:true,result:null}),
+    ()=>Response.json({ok:true,result:{}}),
+    ()=>Response.json({ok:false,error_code:400,description:'WEBPAGE_CURL_FAILED'},{status:502}),
+  ].entries()) {
+    await resetBurst();
+    methods.length=0;
+    mediaResponse=reelResponse;
+    telegramResponse=method=>method==='sendVideo'?response():null;
+    const chat=-670-index;
+    const body={update_id:++id,message:{message_id:id,chat:{id:chat,type:'supergroup'},from:{id:45},
+      text:'https://instagram.com/reel/Uncertain'+index+'/'}};
+    try {
+      assert.equal((await webhook(body)).status,200);
+      assert.equal((await (await webhook(body)).json()).duplicate,true);
+      assert.deepEqual(methods.map(m=>m.method),['sendVideo']);
+      assert.equal(await db.prepare('SELECT 1 FROM message_originals WHERE chat_id=?').bind(chat).first(),null);
+    } finally {telegramResponse=undefined;mediaResponse=undefined;}
+  }
+});
+
+test('retry video uses the cached clip and can upload into the same preview after an explicit rejection',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=reelResponse;
+  const chat=-680;
+  const fetchFailure=()=>Response.json({ok:false,error_code:400,description:'Bad Request: WEBPAGE_CURL_FAILED'});
+  telegramResponse=(method,body)=>method==='sendVideo'?
+    (body.upload?Response.json({ok:false,error_code:400,description:'Attachment rejected'}):fetchFailure()):
+    method==='editMessageMedia'&&!body.upload?fetchFailure():null;
+  try {
+    await post('Watch https://instagram.com/reel/UploadRetry/',chat);
+    const preview=methods.find(m=>m.method==='sendMessage');
+    assert.ok(preview.body.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    assert.equal(methods.filter(m=>m.method==='sendVideo').length,2);
+    downloads.length=0;
+    await callback(chat,preview.result.message_id,'a:media');
+    const edits=methods.filter(m=>m.method==='editMessageMedia');
+    assert.equal(edits.length,2);
+    assert.equal(edits[1].body.message_id,String(preview.result.message_id));
+    const media=JSON.parse(edits[1].body.media);
+    assert.equal(media.media,'attach://video');
+    assert.match(media.caption,/Watch/);
+    assert.doesNotMatch(media.caption,/rejected/);
+    assert.equal(downloads.length,0);
+    assert.ok(!methods.some(m=>m.method.startsWith('send')));
+  } finally {telegramResponse=undefined;mediaResponse=undefined;}
 });
 
 test('status includes cache usage and auto-delete controls the group recovery window',async()=>{
@@ -599,7 +802,7 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
     ['Instagram carousel','https://instagram.com/p/DKMv_h9o_Oj/','ig:/p/DKMv_h9o_Oj','album'],
     ['Facebook Reel','https://facebook.com/reel/1134423309335584/','fb:/reel/1134423309335584','video'],
     ['Reddit video and sound','https://reddit.com/r/PublicFreakout/comments/fcim8n/','reddit:fcim8n','audio'],
-    ['TikTok short link','https://vm.tiktok.com/ZNew2Xa1j/','tiktok:7266997617014426922','video'],
+    ['TikTok short link','https://vm.tiktok.com/ZGdX34HQg/','tiktok:7708770474159033608','audio'],
   ];
   const trace=[];
   mediaResponse=async (url,request)=>{

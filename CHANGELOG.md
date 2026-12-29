@@ -8,8 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Show the expiry time and a download button for each file on a phone-friendly saved media page.
+
 ### Fixed
 
+- Recognise Reddit post links without a subreddit and keep video posters out of photo delivery when a video source is missing.
+- Stream single photos up to 10 MB and retry a rejected Telegram file URL once with the saved bytes. Keep the original on malformed responses or incomplete album confirmations.
+- Keep **Retry video** available after Telegram rejects a saved video attachment.
+- Preserve TikTok, Instagram and Reddit share links when a redirect loses the post. Accept verified TikTok v19 video redirects and skip EmbedEZ failure cards.
 - Use the repository's isolated Cloudflare staging target by default. Report missing release credentials and production approval settings without exposing secret values.
 - Download Reddit videos through RedditEZ when vxReddit cannot deliver the MP4. Keep known videos eligible for a retry when both sources fail.
 - Trim saved-media descriptions, remove duplicate metadata and provider-added hashtags, and preserve the sender's own caption.
