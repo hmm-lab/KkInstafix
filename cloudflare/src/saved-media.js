@@ -54,8 +54,9 @@ function identity(link) {
     if(['/watch','/photo'].includes(path)&&/^\d+$/.test(id??''))return {id:'fb:'+path+':'+id,source:`https://facebook.com${path}/?${parameter}=${id}`};
   }
   if(link.platform==='reddit'&&(host==='reddit.com'||host.endsWith('.reddit.com')||host==='redlib.org')) {
-    const gallery=path.match(/^\/gallery\/([a-z0-9]+)$/i);
-    if(gallery)return {id:'reddit:'+gallery[1].toLowerCase(),source:'https://www.reddit.com/comments/'+gallery[1]+'/'};
+    // redd.it shares resolve to /comments/<post ID> without a subreddit.
+    const bare=path.match(/^\/(?:gallery|comments)\/([a-z0-9]+)$/i);
+    if(bare)return {id:'reddit:'+bare[1].toLowerCase(),source:'https://www.reddit.com/comments/'+bare[1]+'/'};
     const post=path.match(/^\/r\/([\w]+)\/comments\/([a-z0-9]+)(?:\/[\w-]+)?$/i);
     if(post)return {id:'reddit:'+post[2].toLowerCase(),source:`https://www.reddit.com/r/${post[1]}/comments/${post[2]}/`};
   }
@@ -349,8 +350,13 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   const gallery=[];
   const values=openGraph(body,platform==='reddit'?gallery:undefined);
   const video=values['og:video:secure_url']||values['og:video:url']||values['og:video']||values['twitter:player:stream'];
+  // A video card can have only a poster while its render is unavailable.
+  // Keep that evidence for the alternate source and subsequent retries.
+  if(platform==='reddit'&&(/^video(?:\.|$)/i.test(values['og:type']??'')||
+      /^video\//i.test(values['og:video:type']??'')||(video&&usableMetadata(body,'text/html',true,values)))) {
+    evidence.video=true;
+  }
   const requireVideo=expectsVideo(platform,source)||evidence.video||redditFallback;
-  if(platform==='reddit'&&video&&usableMetadata(body,'text/html',true,values))evidence.video=true;
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
   if(requireVideo&&!video&&image)return {status:'thumbnail'};
   if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};

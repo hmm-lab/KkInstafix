@@ -27,7 +27,7 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
 - Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. The Worker supports videos up to 40 MiB, single photos up to 10 MB and albums of up to four photos. New Cloudflare copies expire after 24 hours.
 - If Telegram reports that it could not fetch the file URL, the Worker can upload the saved file directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
-- Includes supported Reddit media and adds a short excerpt from the post to saved previews. Sender-written captions and hashtags are preserved.
+- Includes supported Reddit media from full post links and resolved `redd.it` shares. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
 - The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.

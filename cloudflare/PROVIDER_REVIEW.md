@@ -349,6 +349,16 @@ A public post that returned 404 from the vxReddit renderer yielded a 14.9 MB
 MP4 with video and audio through EmbedEZ. If both sources fail for a known
 video, the preview offers **Retry video**.
 
+## Direct Reddit post URLs
+
+The public `redd.it/fcim8n` share resolved to `www.reddit.com/comments/fcim8n`.
+vxReddit returned video metadata for this path without a subreddit and for a
+second public post. Both cards declared `og:type=video.other`. The local
+playback check recovered the second post through the existing EmbedEZ fallback
+after a 404 from the primary renderer. Its 14,899,312-byte MP4 had video and
+audio. Offline tests also remove the stream URL to check that a declared
+video cannot silently become a photo. No new renderer was added.
+
 ## TikTok playback and short shares — 28 December 2026
 
 The previous public short link `ZNew2Xa1j` redirected to the TikTok homepage.

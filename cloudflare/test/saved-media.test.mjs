@@ -343,6 +343,44 @@ test('Reddit uses the second renderer when the first one cannot deliver the vide
   }
 });
 
+test('Reddit video cards with only a poster use the second source or keep Retry video',async()=>{
+  const poster='https://i.redd.it/poster.jpg';
+  const clip='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({
+    videoUrl:'https://v.redd.it/sample/CMAF_720.mp4',audioUrl:'https://v.redd.it/sample/CMAF_AUDIO_128.mp4',headers:'{}',
+  });
+  for(const [index,[field,value]] of [['og:type','video.other'],['og:video:type','video/mp4']].entries()){
+    await resetBurst();
+    downloads.length=0;
+    mediaResponse=u=>{
+      if(u.hostname==='vxreddit.com')return new Response('<meta property="og:title" content="A clip">'+
+        '<meta property="'+field+'" content="'+value+'"><meta property="og:image" content="'+poster+'">',{headers:{'Content-Type':'text/html'}});
+      if(u.hostname==='embedez.com')return index===0?card('og:video',clip):card('og:image',poster);
+      if(u.href===clip)return file(video,'video/mp4');
+      return file(image,'image/jpeg');
+    };
+    try {
+      const sent=await post('https://www.reddit.com/r/videos/comments/poster'+index+'/clip/',-690-index);
+      assert.ok(!downloads.includes(poster));
+      if(index===0) {
+        assert.equal(downloads.at(-1),clip);
+        assert.equal(sent.supports_streaming,true);
+        downloads.length=0;
+        const alias=await post('https://www.reddit.com/comments/poster0/',-693);
+        assert.equal(alias.video,sent.video);
+        assert.deepEqual(downloads,[]);
+        mediaResponse=()=>new Response(null,{status:301,headers:{Location:'https://www.reddit.com/comments/poster0'}});
+        const short=await post('https://redd.it/poster0',-694);
+        assert.equal(short.video,sent.video);
+        assert.deepEqual(downloads,['https://redd.it/poster0']);
+      } else {
+        assert.match(sent.text,/thumbnail/);
+        assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+        assert.equal(downloads.length,2);
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
 test('RedditEZ can return a packaged video, with no redirect outside the Reddit media host',async()=>{
   const searchId='search_'+'abc123'.repeat(4);
   const relay='https://embedez.com/api/v2/redirect/'+searchId+'?path=content.media.0.source';

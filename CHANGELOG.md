@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recognise Reddit post links without a subreddit and keep video posters out of photo delivery when a video source is missing.
 - Stream single photos up to 10 MB and retry a rejected Telegram file URL once with the saved bytes. Keep the original on malformed responses or incomplete album confirmations.
 - Keep **Retry video** available after Telegram rejects a saved video attachment.
 - Preserve TikTok, Instagram and Reddit share links when a redirect loses the post. Accept verified TikTok v19 video redirects and skip EmbedEZ failure cards.

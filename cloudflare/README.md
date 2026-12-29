@@ -127,6 +127,10 @@ preview. The saver skips spoiler links, unknown hosts and unapproved redirects. 
 comment links and text-only posts keep their normal previews. Reddit video
 downloads try vxReddit first and use RedditEZ when the primary source fails
 and provider fallback is enabled. Both attempts share the 22-second deadline.
+The resolved `/comments/<id>` link from `redd.it` and the full subreddit post
+reuse one saved file. If the provider declares a video but supplies only a
+poster, the bot keeps looking for the video. A failed attempt offers **Retry
+video**. Regular photo posts and galleries keep their image delivery.
 The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
 Videos above 20 MB and single photos over 5 MB through 10 MB stream from R2
