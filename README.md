@@ -6,7 +6,7 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Cloudflare release: **2.5.3** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.4** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
@@ -27,6 +27,7 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Strips known platform-specific tracking from clickable links and preview URLs, including X embed referrers (`ref_src` and `ref_url`) and TikTok share and session parameters. Keeps functional query values and fragments.
 - Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. The Worker supports videos up to 40 MiB, single photos up to 10 MB and albums of up to four photos. New Cloudflare copies expire after 24 hours.
 - Checks the start of an MP4 before saving it. If the source stalls at the start or returns an error page, the bot tries the available backup when enabled. **Retry video** also works on regular posts identified as clips.
+- Recognises Reels shared as Instagram `/p/` links. A matching single video can be saved directly from the post data, skipping a second preview page.
 - If Telegram reports that it could not fetch the file URL, the Worker can upload the saved file directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
 - **Open saved copy** shows a mobile player or photo gallery and the UTC expiry time. **Download** gives each file its own name. Browsers that support resuming can continue an interrupted download while the copy is available.
 - Includes supported Reddit media from full post links and short `redd.it` shares. The Worker can open common post IDs even when the shortener times out. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.

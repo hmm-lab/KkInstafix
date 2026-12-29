@@ -324,7 +324,7 @@ async function imageFiles(urls,base,get,signal,slots) {
   return files;
 }
 
-async function instagramAlbum(source,target,get,signal,slots,videoExpected) {
+async function instagramPost(source,target,get,signal,slots,evidence) {
   const api=new URL('/_api/v1',target);
   api.searchParams.set('url',source);
   const response=await get(api.href);
@@ -335,10 +335,25 @@ async function instagramAlbum(source,target,get,signal,slots,videoExpected) {
   const {post}=JSON.parse(new TextDecoder().decode(await readBounded(response.body,32768)));
   const shortcode=new URL(source).pathname.split('/').filter(Boolean).at(-1);
   const canonical=post?.canonical&&new URL(post.canonical);
-  if(post?.platform!=='ig'||!canonical||!['instagram.com','www.instagram.com'].includes(canonical.hostname)||
-      canonical.pathname.replace(/\/$/,'')!=='/p/'+shortcode)return null;
+  if(post?.platform!=='ig'||!canonical||canonical.username||canonical.password||
+      !['https://instagram.com','https://www.instagram.com'].includes(canonical.origin))return null;
+  const path=canonical.pathname.replace(/\/$/,'');
+  const reel=path==='/reel/'+shortcode;
+  if(!reel&&path!=='/p/'+shortcode)return null;
   if(post.spoiler||post.sensitive||post.adult)return {status:'protected'};
-  if(videoExpected||!Array.isArray(post.media))return null;
+  // mBedFX can identify a /p/ share as a Reel. Use its single matching
+  // clip directly and keep video evidence if only a poster is available.
+  const single=Array.isArray(post.media)&&post.media.length===1?post.media[0]:null;
+  if(reel||single?.kind==='video') {
+    evidence.video=true;
+    const clip='https://mbedfx.app/_media/ig%3Ap%3A'+shortcode+'/0';
+    if(single?.kind!=='video'||single.still||single.url!==clip)return null;
+    const file=await checkedFile(await get(clip),true,signal);
+    if(!file.response)return file;
+    const context=tidyContext(decodeContextText(post.title||post.author?.name),decodeContextText(post.text));
+    return {files:[file],context};
+  }
+  if(evidence.video||!Array.isArray(post.media))return null;
   // Keep the original order, and never treat a video poster as a gallery photo.
   const images=post.media.slice(0,MAX_ALBUM_FILES).filter((item,index)=>{
     if(item?.kind!=='image'||item.still||typeof item.url!=='string')return false;
@@ -360,8 +375,8 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   const get=url=>net(url,{redirect:'manual',signal,
     headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
   if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
-    const album=await instagramAlbum(source,target,get,signal,slots,evidence.video);
-    if(album)return album;
+    const post=await instagramPost(source,target,get,signal,slots,evidence);
+    if(post)return post;
     if(signal.aborted)return {status:'timeout'};
   }
   let card=await get(target);

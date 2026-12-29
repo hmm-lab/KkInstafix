@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-12-29
+
+### Fixed
+
+- Recognise a Reel shared through an Instagram `/p/` link. Use the matching video from mBedFX directly, honour sensitive-content flags and keep **Retry video** if only a poster is available.
+
 ## [2.5.3] - 2026-12-29
 
 ### Fixed

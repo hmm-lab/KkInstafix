@@ -405,3 +405,18 @@ provider choices and let users retry a playable copy.
 
 Sources: [mBedFX API contract](https://github.com/shamu4life/mbedfx/blob/main/docs/API.md)
 and [vxReddit gallery template](https://github.com/dylanpdx/vxReddit/blob/main/templates/image.html).
+
+## Instagram post links to Reels — 29 December 2026
+
+For three public Reels shared as `/p/<shortcode>/`, mBedFX returned the
+matching `/reel/<shortcode>/` address and one video. The API and the HTML
+card pointed to the same `/_media/ig%3Ap%3A<shortcode>/0` file. With the
+API path enabled, all three downloads needed two requests each. Each file
+contained 720 × 1280 video and audio, as verified with ffprobe.
+
+The photo and carousel controls returned matching `/p/` addresses and
+image entries. The carousel's HTML card advertised video despite the photo
+list, so the Worker keeps using the ordered image entries for that case.
+The direct video path requires a matching shortcode and a single video.
+Tests use local Telegram responses and temporary storage. Provider order,
+timeouts, the storage budget and scheduled checks are unchanged.

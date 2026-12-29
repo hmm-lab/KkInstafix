@@ -579,6 +579,93 @@ test('a regular Instagram post retries a failed clip without saving a photo inst
   } finally {mediaResponse=undefined;await resetBurst();}
 });
 
+test('an Instagram post can supply a single Reel directly even when its HTML card has only a poster',async()=>{
+  const source='https://instagram.com/p/DirectReel/';
+  const clip='https://mbedfx.app/_media/ig%3Ap%3ADirectReel/0';
+  const poster='https://mbedfx.app/_media/poster.jpg';
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=u=>{
+    if(u.pathname==='/_api/v1')return Response.json({post:{platform:'ig',canonical:'https://www.instagram.com/reel/DirectReel/',
+      text:'The view &amp; the sea #Travel',media:[{kind:'video',url:clip,poster}]}});
+    if(u.href===clip)return file(video,'video/mp4');
+    if(u.href===poster)return file(image,'image/jpeg');
+    return card('og:image',poster);
+  };
+  try {
+    const sent=await post('My note '+source+'?igsh=tracking',-742);
+    assert.ok(sent.video);
+    assert.match(sent.caption,/The view &amp; the sea/);
+    assert.match(sent.caption,/My note/);
+    assert.doesNotMatch(sent.caption,/Travel|tracking/);
+    assert.deepEqual(downloads,['https://mbedfx.app/_api/v1?'+new URLSearchParams({url:source}),clip]);
+    downloads.length=0;
+    assert.equal((await post(source,-743)).video,sent.video);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;}
+});
+
+test('a protected Reel returned for an Instagram post stops before a card or media request',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=u=>u.pathname==='/_api/v1'?Response.json({post:{platform:'ig',
+    canonical:'https://instagram.com/reel/PrivateReel/',sensitive:true,
+    media:[{kind:'video',url:'https://mbedfx.app/_media/ig%3Ap%3APrivateReel/0'}]}}):reelResponse(u);
+  try {
+    const sent=await post('https://instagram.com/p/PrivateReel/',-744);
+    assert.equal(downloads.length,1);
+    assert.equal(sent.link_preview_options.is_disabled,true);
+    assert.equal(sent.reply_markup,undefined);
+  } finally {mediaResponse=undefined;}
+});
+
+test('unusable Instagram clip metadata keeps video retry without fetching a poster or a different file',async()=>{
+  const poster='https://mbedfx.app/_media/poster.jpg';
+  try {
+    for(const [i,wrong] of ['OtherPost/0','Same1/1','Same2/0?other=1'].entries()) {
+      const source='https://instagram.com/p/Same'+i+'/';
+      const clip='https://mbedfx.app/_media/ig%3Ap%3A'+wrong;
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>u.pathname==='/_api/v1'?Response.json({post:{platform:'ig',canonical:source,
+        media:[{kind:'video',url:clip}]}}):card('og:image',poster);
+      const sent=await post(source,-745-i);
+      assert.ok(!downloads.includes(clip)&&!downloads.includes(poster));
+      assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    }
+  } finally {mediaResponse=undefined;}
+});
+
+test('an unreadable Instagram API video uses the configured fallback and ignores mismatched posts',async()=>{
+  await db.prepare('INSERT INTO chat_settings(chat_id,provider_fallback) VALUES(-749,0)').run();
+  try {
+    for(const [code,chat] of [['Backup',-748],['NoBackup',-749],['Mismatch',-750]]) {
+      await resetBurst();
+      downloads.length=0;
+      const clip='https://mbedfx.app/_media/ig%3Ap%3A'+code+'/0';
+      const backup='https://embeds.now/media/ig/'+code+'/1.mp4';
+      const canonical='https://www.instagram.com/reel/'+(code==='Mismatch'?'Unrelated':code)+'/';
+      mediaResponse=u=>{
+        if(u.pathname==='/_api/v1')return Response.json({post:{platform:'ig',canonical,media:[{kind:'video',url:clip}]}});
+        if(u.href===clip)return file(image,'video/mp4');
+        if(u.hostname==='ig.embeds.now')return card('og:video',backup);
+        if(u.href===backup)return file(video,'video/mp4');
+        return new Response(null,{status:404});
+      };
+      const sent=await post('https://instagram.com/p/'+code+'/',chat);
+      assert.equal(downloads.includes(clip),code!=='Mismatch');
+      if(code==='NoBackup') {
+        assert.equal(downloads.length,2);
+        assert.match(sent.text,/incomplete|unreadable/);
+        assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+      } else {
+        assert.equal(downloads.at(-1),backup);
+        assert.ok(sent.video);
+      }
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
 test('Reddit video cards with only a poster use the second source or keep Retry video',async()=>{
   const poster='https://i.redd.it/poster.jpg';
   const clip='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({

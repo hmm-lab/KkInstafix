@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.3
+- Release: 2.5.4
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -120,6 +120,13 @@ posts a quiet progress reply in the same chat topic. The timer includes resoluti
 of common single Instagram, Reddit and TikTok short links. The bot removes the
 reply after delivery or updates it if Telegram never confirms delivery.
 
+For Instagram `/p/` links, mBedFX can return a Reel with the same shortcode.
+The Worker checks the post's sensitive-content flags before fetching media.
+When the response identifies one video at the expected mBedFX address, the
+Worker skips the HTML card and checks the MP4 directly. A Reel or single
+video with no usable address still requires a video on the card or backup.
+The original link and saved file keys stay unchanged.
+
 Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
 links with a specific carousel index preserve that selection through the normal
@@ -178,8 +185,8 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-For a rollback of 2.5.3, restore the preceding Worker version (2.5.2,
-build `1ffe3c2`) and verify its build and saved-media binding at `/health`.
+For a rollback of 2.5.4, restore the preceding Worker version (2.5.3,
+build `66fdc9f`) and verify its build and saved-media binding at `/health`.
 There is no data migration. Existing signed links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
