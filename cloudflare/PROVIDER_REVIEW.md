@@ -359,6 +359,20 @@ after a 404 from the primary renderer. Its 14,899,312-byte MP4 had video and
 audio. Offline tests also remove the stream URL to check that a declared
 video cannot silently become a photo. No new renderer was added.
 
+### Direct short post IDs — 29 December 2026
+
+Two public `redd.it` shares, including `fcim8n`, returned 301 redirects to
+`www.reddit.com/comments/<id>` with the same ID. One request exceeded the
+Worker's two-second expansion timeout and produced no preview. vxReddit
+served video metadata for both direct post paths. The Worker can now build
+those paths locally, skipping one network request per uncached short link.
+This applies only to simple post codes on the exact `redd.it` host. Media
+subdomains, opaque subreddit shares and named routes retain their previous
+handling. Provider choices and download deadlines are unchanged.
+With no request to the shortener, the built Worker saved both MP4s in
+local R2. `ffprobe` found video and audio in each. Telegram delivery was
+simulated for these checks.
+
 ## TikTok playback and short shares — 28 December 2026
 
 The previous public short link `ZNew2Xa1j` redirected to the TikTok homepage.

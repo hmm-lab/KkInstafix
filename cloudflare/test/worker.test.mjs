@@ -93,6 +93,41 @@ test('share links expand under bounded redirects',async()=>{
   const calls=[];const r=await fixLink('https://vm.tiktok.com/abc',{}, {}, {},async url=>{calls.push(url);return new Response(null,{status:302,headers:{location:'https://www.tiktok.com/@u/video/1'}});});
   assert.equal(r.url,'https://tiktokez.com/@u/video/1');assert.equal(r.preview,'https://tnktok.com/@u/video/1');assert.equal(calls.length,1);
 });
+test('Reddit post IDs work without a redirect and respect the selected provider and disabled chats',async()=>{
+  const calls=[];
+  const blocked=async url=>{calls.push(url);throw new Error('No redirect');};
+  const raw='https://redd.it/1ab2cde/?share_id=secret&utm_source=share';
+  const canonical='https://www.reddit.com/comments/1ab2cde';
+  const fixed=await fixLink(raw,{}, {}, {},blocked);
+  assert.equal(fixed.platform,'reddit');
+  assert.equal(fixed.url,canonical);
+  assert.equal(fixed.preview,'https://vxreddit.com/comments/1ab2cde');
+  assert.equal((await fixLink(raw,{}, {}, {},blocked,true)).url,canonical);
+  assert.deepEqual(await fixLink(raw,{}, {}, {reddit:0},blocked),{url:raw});
+  const privacy=await fixLink(raw,{}, {reddit:'redlib'}, {},blocked);
+  assert.equal(privacy.url,'https://redlib.org/comments/1ab2cde');
+  assert.equal(privacy.preview,fixed.preview);
+  const mixed=await processText('Watch https://redd.it/fcim8n, then https://youtu.be/abc?t=15.',{}, {}, {},blocked);
+  assert.equal(mixed.text,'Watch https://www.reddit.com/comments/fcim8n, then https://www.youtube.com/watch?v=abc&t=15.');
+  assert.deepEqual(calls,[]);
+});
+test('Reddit media hosts, opaque shares and ambiguous paths do not become guessed post IDs',async()=>{
+  const calls=[];
+  const blocked=async url=>{calls.push(url);return new Response(null,{status:503});};
+  for(const url of ['https://v.redd.it/1ab2cde','https://i.redd.it/1ab2cde','https://redd.it.example.org/1ab2cde']) {
+    assert.equal((await fixLink(url,{}, {}, {},blocked)).url,url);
+  }
+  assert.deepEqual(calls,[]);
+  const unresolved=['https://redd.it/login','https://redd.it/1ab2cde/more','https://redd.it/fcim8n?comment=abc',
+    'https://redd.it/fcim8n#reply','https://www.reddit.com/r/test/s/1ab2cde'];
+  for(const url of unresolved)assert.equal((await fixLink(url,{}, {}, {},blocked)).url,url);
+  assert.deepEqual(calls,unresolved);
+  const resolved=await fixLink('https://redd.it/abcdef',{}, {}, {},async url=>{
+    calls.push(url);return new Response(null,{status:301,headers:{location:'https://www.reddit.com/comments/abcdef'}});
+  });
+  assert.equal(calls.at(-1),'https://redd.it/abcdef');
+  assert.equal(resolved.preview,'https://vxreddit.com/comments/abcdef');
+});
 test('TikTok short links get an equivalent proxy when expansion fails',async()=>{
   const blocked=async()=>new Response(null,{status:403});
   for(const [input,target] of [
