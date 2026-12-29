@@ -420,3 +420,33 @@ list, so the Worker keeps using the ordered image entries for that case.
 The direct video path requires a matching shortcode and a single video.
 Tests use local Telegram responses and temporary storage. Provider order,
 timeouts, the storage budget and scheduled checks are unchanged.
+
+## Backup providers — 29 December 2026
+
+The Worker keeps every default. Seven new preview options bring the catalogue
+to 67 choices across 23 platforms. Six use the same [Embeds.now service](https://embeds.now/)
+on different platforms. The second Threads alternative uses [FzThreads](https://github.com/AvianJay/fzthreads).
+
+| Platform | Decision | Public sample evidence |
+| --- | --- | --- |
+| Instagram | Try FxInstagram, mBedFX and Instagramfix after Embeds.now. | Each returned video metadata for four Reels, video metadata for a Reel shared as a post and cards for a photo and carousel. Two FxInstagram clips had video and audio. UU and TO sent several requests back to Instagram. Ins.so timed out. |
+| Reddit | Put `r.embeds.now` and RedditEZ ahead of RX and RXY. | The new host returned two video cards and two non-video cards. One MP4 had video and audio. The other returned HTTP 502 twice despite valid metadata. RX returned 502 and RXY returned 404 on both video posts. Keep vxReddit first. |
+| TikTok | Prefer KK and Fix before `tt.embeds.now` and EZ. | All three returned direct video or video metadata on both samples. A download through the new host had audio and video. The clickable TikTokEZ link is unchanged. |
+| X | Add `x.embeds.now` after VX and FX. | Both public posts returned matching text cards. XCancel still uses VX for previews. |
+| Bluesky | Move Bskye ahead of Bsyy and add `bs.embeds.now`. | Both Bskye and the new service advertised video on the clip while Bsyy only provided a card. The new service returned a playable file with audio. |
+| Threads | Add `fzthreads.com` and `th.embeds.now` before VX. | Both and the default recognized the public example on the Embeds.now site. VX returned 503. A second post was unavailable across services. |
+| Spotify | Add `sp.embeds.now` after FX. | Both track cards matched the requested titles. |
+| Facebook | Retain the current four options. | Facebed and Facecot supplied video metadata on two Reels and a Watch link. An additional candidate returned 502 on all three. |
+
+The checker inspected public HTML or direct media with a Telegram crawler
+user agent. A successful card does not guarantee the linked file is available.
+Access blocks and timeouts alone did not trigger removal. The built Worker
+also passed five playback samples and four previously reported links using
+temporary storage and simulated Telegram responses.
+
+The Worker uses `worker_priority` for preview ordering. New keys are appended
+in the Python catalogue because its old Telegram buttons store numeric indices.
+The native download sources, the three-candidate repair limit and the hourly
+batch of two checks stay the same. The scheduled Reddit check requires video
+on one known clip. It remains observation-only, so a bad result cannot disable
+a provider for ordinary posts. Threads now checks a post instead of a profile.

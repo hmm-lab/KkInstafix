@@ -16,6 +16,18 @@ export function diagnosticURL(raw) {
 }
 const keys=raw=>{try{return [...new URL(trim(raw)[0]).searchParams.keys()];}catch{return [];}};
 const names=values=>[...new Set(values)].slice(0,12).map(s=>h(s.slice(0,50))).join(', ')||'none';
+function mediaResult(post,target) {
+  const selected=post.links[post.preview_index??0],saved=selected?.savedMedia;
+  const count=post.nativeIds?.length;
+  if(count>1)return `Telegram confirmed an album of ${count} photos.`;
+  if(count===1) {
+    if(target.video||saved?.type==='video/mp4')return 'Telegram confirmed a video.';
+    if(target.photo||saved?.type?.startsWith('image/'))return 'Telegram confirmed a photo.';
+    return 'Telegram confirmed a media attachment.';
+  }
+  return mediaStatusText(selected?.mediaStatus)??(saved?'A saved copy was available for this preview.':undefined);
+}
+
 export async function diagnose(msg,argumentsText,store,tg) {
   const chat=msg.chat.id,stamp=Math.floor(Date.now()/1000);
   let target=msg.reply_to_message,source=target?messageSource(target):argumentsText,user=target?.from?.id??msg.from?.id??0;
@@ -25,10 +37,8 @@ export async function diagnose(msg,argumentsText,store,tg) {
     if(snapshot) {
       const original=JSON.parse(snapshot.original_json);source=messageSource(original);user=original.user_id;bot=false;forwarded=original.forwarded;
       const row=await store.post(chat,target.message_id);
-      if(row) {
-        const post=JSON.parse(row.state_json),selected=post.links[post.preview_index??0];
-        mediaOutcome=mediaStatusText(selected?.mediaStatus)??(selected?.savedMedia?'A saved copy was available for this preview.':undefined);
-      } else if(target.video||target.photo)mediaOutcome='Delivered directly in Telegram.';
+      if(row)mediaOutcome=mediaResult(JSON.parse(row.state_json),target);
+      else if(target.video||target.photo)mediaOutcome='Delivered directly in Telegram.';
     }else {
       const prior=await store.rewrite(chat,target.message_id);
       if(prior){source=prior.original_url;user=msg.from?.id??0;bot=false;old=true;}

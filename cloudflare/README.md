@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.4
+- Release: 2.5.6
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -46,13 +46,17 @@ return an explicit error when paused by the D1 allowance.
 
 ## Instagram provider refresh
 
-Embeds.now is the default. Retry cycles through Embeds.now, Uuinstagram,
-Toinstagram, Zzinstagram, FxInstagram (`fx`), Ins.so, mBedFX and Instagramfix.
+Embeds.now is the default. Retry tries FxInstagram, mBedFX, Instagramfix,
+Zzinstagram, Uuinstagram, Toinstagram and Ins.so in that order.
 Saved VX, Eeinstagram and InstaFix Revived settings fall back to Embeds.now.
 Pasting an old provider link produces a cleaned official Instagram destination.
 Use Retry or `/repair` on an existing preview to switch providers. `/refresh`
 switches stored posts with the retired VX provider to the current default.
-See the [December provider checks](PROVIDER_REVIEW.md#provider-refresh--5-december-2026).
+See the [latest provider checks](PROVIDER_REVIEW.md#backup-providers--29-december-2026).
+
+The `embeds` key also works on Reddit, X, TikTok, Bluesky, Spotify and Threads.
+Threads additionally accepts `fz`. These choices affect preview cards. Direct
+uploads still use the saved-media sources and limits below.
 
 Instagram also offers mBedFX (`mbed`) and Instagramfix (`igfix`). Facebook offers
 Facebed (`bed`), Facecot (`cot`), FB Embeds.now (`embeds`) and mBedFX (`mbed`).
@@ -114,7 +118,9 @@ Long captions and multi-link posts use the link preview and show
 **Open saved copy** when available. Failures on supported videos can offer
 **Retry video**, which can turn the same bot message into a playable video.
 Posts with longer captions retain the preview with an **Open saved copy** link.
-Reply with `/diagnose` to see the last result.
+Reply with `/diagnose` to the post or the first photo in an album. The
+report distinguishes confirmed videos, photos and album counts from link
+previews using the existing delivery record. It cannot verify client playback.
 If preparing or sending an eligible preview takes more than 2.5 seconds, the bot
 posts a quiet progress reply in the same chat topic. The timer includes resolution
 of common single Instagram, Reddit and TikTok short links. The bot removes the
@@ -150,9 +156,13 @@ limit for albums stays in place. Single attachments below the
 [Telegram URL limits](https://core.telegram.org/bots/api#sending-files)
 try a URL first. If Telegram explicitly rejects the URL download, the Worker
 can read the same file from R2 and upload it once within the 25-second delivery
-window. This costs at most one extra R2 read and one extra Telegram request.
-The provider is not contacted again. Size, content type and expiration must
-still match the saved copy.
+window. This costs one extra R2 read for a single file or up to four for an
+album, plus one Telegram request. The provider is not contacted again.
+For an album the Worker checks the original file list, order, expiry,
+image types and size limits before streaming the photos in one
+[`sendMediaGroup`](https://core.telegram.org/bots/api#sendmediagroup)
+request. Missing or changed album entries prevent the upload. An uncertain
+response or a partial list of message IDs keeps the original without another send.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
 allows a burst of three acquisition attempts across all chats, replenishes one
@@ -185,8 +195,8 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-For a rollback of 2.5.4, restore the preceding Worker version (2.5.3,
-build `66fdc9f`) and verify its build and saved-media binding at `/health`.
+To roll back the combined album and provider updates, restore Worker 2.5.4
+(build `0946e1d`) and verify its build and saved-media binding at `/health`.
 There is no data migration. Existing signed links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
@@ -552,8 +562,9 @@ secret bindings and bot token when uploading the rebuilt Worker.
 
 ### Background provider monitoring
 
-The existing hourly cron checks four rotating preview backends using fixed public
-samples, never user-submitted links. Only repeated failures on two curated posts,
+The existing hourly cron checks two rotating preview backends using fixed public
+samples, never user-submitted links. The 64 eligible backends take 32 hourly
+batches for a full pass without rechecks. Only repeated failures on two curated posts,
 corroborated by another backend succeeding on both, count toward quarantine.
 Three confirmed checks temporarily skip that backend for six hours; successful
 content checks clear the failure history. HTTP 403/429, timeouts and profile-only

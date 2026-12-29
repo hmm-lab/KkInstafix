@@ -298,6 +298,54 @@ test('a renewed copy with the same key and size cannot be uploaded for an older 
 });
 
 
+test('album recovery refuses expired, replaced, missing or oversized photos and releases all reads',async()=>{
+  const keys=['a','b','c','d'].map(c=>'daily/'+c.repeat(64));
+  const expires=Math.floor(Date.now()/1000)+120;
+  const album=keys.map(key=>'https://bot.example/saved/'+key+'/'+expires+'/'+'e'.repeat(64));
+  const saved={key:keys[0],url:album[0],album,expires,type:'image/jpeg',size:100};
+  for(const problem of ['expired','order','changed','missing','error','video','size','total']) {
+    let requests=0,reads=0,opened=0,cancelled=0;
+    const tg=new Telegram('test',async()=>{
+      requests++;
+      return Response.json({ok:false,error_code:400,description:'Bad Request: failed to get HTTP URL content'},{status:400});
+    });
+    const open=async key=>{
+      reads++;
+      const i=keys.indexOf(key);
+      if(i===2&&problem==='missing')return null;
+      if(i===2&&problem==='error')throw Error('Storage temporarily unavailable');
+      opened++;
+      return {body:new ReadableStream({cancel(){cancelled++;}}),
+        size:i===2&&problem==='size'?5_000_001:i&&problem==='total'?4_500_000:100,
+        httpMetadata:{contentType:i===2&&problem==='video'?'video/mp4':'image/jpeg'},
+        customMetadata:{expires:String(expires+(i===2&&problem==='changed'?1:0)),
+          album:(problem==='order'?keys.slice(1).reverse():keys.slice(1)).join(',')}};
+    };
+    const entry=problem==='expired'?{...saved,expires:expires-180}:saved;
+    const result=await tg.sendSavedMedia(-1,entry,'caption',{},open);
+    assert.equal(result.messages,null,problem);
+    assert.equal(requests,1,problem);
+    assert.equal(reads,problem==='expired'?0:problem==='order'?1:4,problem);
+    assert.equal(cancelled,opened,problem);
+  }
+});
+
+test('album errors unrelated to a URL download never trigger another upload',async()=>{
+  const saved={album:['https://example.org/a','https://example.org/b'],expires:Math.floor(Date.now()/1000)+60};
+  for(const [code,description] of [[400,'Caption is too long'],[403,'Forbidden'],[502,'WEBPAGE_CURL_FAILED']]) {
+    let requests=0,reads=0;
+    const tg=new Telegram('test',async()=>{
+      requests++;
+      return Response.json({ok:false,error_code:code,description},{status:code});
+    });
+    const send=tg.sendSavedMedia(-1,{...saved,url:saved.album[0]},'caption',{},async()=>{reads++;});
+    if(code===502)await assert.rejects(send,e=>e instanceof TelegramError&&e.code===0);
+    else assert.equal((await send).messages,null);
+    assert.equal(requests,1);
+    assert.equal(reads,0);
+  }
+});
+
 test('interrupted pre-send processing remains retryable without concurrent duplicates',async()=>{
   const m=message('https://twitter.com/u/status/120',5,-2020),body={update_id:++id,message:m};
   await db.prepare("INSERT INTO deliveries VALUES(?,'processing',?)").bind(body.update_id,Math.floor(Date.now()/1000)).run();
@@ -333,6 +381,13 @@ for(const [platform,key,raw,expected] of [
   ['instagram','zz','https://instagram.com/reel/abc?psln=tracking','https://zzinstagram.com/reel/abc'],
   ['instagram','uu','https://instagram.com/p/abc','https://uuinstagram.com/p/abc'],
   ['instagram','igfix','https://instagram.com/reel/123','https://instagramfix.com/reel/123'],
+  ['twitter','embeds','https://x.com/u/status/1','https://x.embeds.now/u/status/1'],
+  ['reddit','embeds','https://www.reddit.com/r/sub/comments/abc/?share_id=secret','https://r.embeds.now/r/sub/comments/abc/'],
+  ['threads','fz','https://threads.net/@u/post/abc','https://fzthreads.com/@u/post/abc'],
+  ['threads','embeds','https://threads.com/@u/post/abc','https://th.embeds.now/@u/post/abc'],
+  ['tiktok','embeds','https://tiktok.com/@u/video/1','https://tt.embeds.now/@u/video/1'],
+  ['bluesky','embeds','https://bsky.app/profile/u/post/abc','https://bs.embeds.now/profile/u/post/abc'],
+  ['spotify','embeds','https://open.spotify.com/track/abc?si=secret','https://sp.embeds.now/track/abc'],
   ['twitter','ez','https://x.com/u/status/1','https://xeezz.com/u/status/1'],
   ['twitter','twittpr','https://x.com/u/status/1','https://twittpr.com/u/status/1'],
   ['tiktok','ez','https://tiktok.com/@u/video/1','https://tiktokez.com/@u/video/1'],
@@ -736,7 +791,7 @@ test('Instagram retry rotation contains no retired providers',async()=>{
   calls.length=0;await update(message('/providers',5,-5603));
   const text=calls.find(c=>c.method==='sendMessage').data.text;
   const instagram=text.split('<b>instagram</b>:')[1].split('\n')[1];
-  assert.match(instagram, /embeds, uu, to, zz, fx, ins, mbed, igfix/);
+  assert.match(instagram, /embeds, fx, mbed, igfix, zz, uu, to, ins/);
   assert.doesNotMatch(instagram, /\b(?:ee|revived|kk|kkclip|vx)\b/);
   const facebook=text.split('<b>facebook</b>:')[1].split('\n')[1];
   assert.match(facebook, /bed, cot, embeds, mbed/);
@@ -1089,6 +1144,18 @@ test('403s, unconfirmed failures and profile observations cannot quarantine prov
   }
   await db.prepare('DELETE FROM provider_health').run();
 });
+test('Reddit observation checks video content without treating a thumbnail as playback',async()=>{
+  const stamp=Math.floor(Date.now()/1000),store=healthStore();
+  for(const [card,evidence] of [[publicCard,'sample_needs_review'],[publicVideo,'observation_only']]) {
+    await resetHealthAt('reddit','embeds',stamp);
+    const seen=[];
+    await runHealthChecks(store,{net:async url=>{seen.push(url);return card();},stamp,batchSize:1});
+    assert.deepEqual(seen,['https://r.embeds.now/r/PublicFreakout/comments/fcim8n/']);
+    const row=await db.prepare("SELECT * FROM provider_health WHERE platform='reddit' AND provider='embeds'").first();
+    assert.equal(row.evidence,evidence);assert.equal(row.cooldown_until,0);
+  }
+  await db.prepare('DELETE FROM provider_health').run();
+});
 test('healthy samples recover a provider and repeated cron delivery is idempotent',async()=>{
   const stamp=Math.floor(Date.now()/1000),store=healthStore();await resetHealthAt('instagram','fx',stamp);
   await db.prepare("INSERT INTO provider_health VALUES('instagram','fx',3,?,?,0,404,'confirmed_sample_failure')").bind(stamp+3600,stamp-3600).run();
@@ -1421,9 +1488,10 @@ for(const exhausted of [false,true])test('retry cleans stored Reddit targets fro
   const fingerprint=hash(new URL(link.url).pathname+'?share_id=old').slice(0,12);
   calls.length=0;await click(sent,chat,'e:reddit:1:'+fingerprint);
   const edited=calls.find(c=>c.method==='editMessageText');assert.ok(edited);assert.ok(!JSON.stringify(edited.data).includes('share_id'));
+  assert.equal(new URL(edited.data.link_preview_options.url).hostname,'r.embeds.now');
   const updated=JSON.parse((await store.post(chat,sent.botId)).state_json);assert.ok(!updated.links[0].url.includes('share_id'));assert.match(updated.original.text,/share_id=old/);
-  const key='reddit:'+new URL(link.url).pathname;if(exhausted)assert.deepEqual(updated.tried[key],['rx']);else assert.ok(updated.tried[key].includes('vx'));assert.equal(updated.tried[oldKey],undefined);
-  if(exhausted)assert.match(calls.find(c=>c.method==='answerCallbackQuery').data.text,/Provider: rx/);
+  const key='reddit:'+new URL(link.url).pathname;if(exhausted)assert.deepEqual(updated.tried[key],['embeds']);else assert.ok(updated.tried[key].includes('vx'));assert.equal(updated.tried[oldKey],undefined);
+  if(exhausted)assert.match(calls.find(c=>c.method==='answerCallbackQuery').data.text,/Provider: embeds/);
 });
 
 test('cycling skips quarantined backends on every round and resumes after recovery',async()=>{
@@ -1534,7 +1602,7 @@ test('TikTok inline results and older posts keep the proxy click target when pre
   await click(sent,chat,edited.reply_markup.inline_keyboard[0][0].callback_data);
   const retried=calls.find(c=>c.method==='editMessageText').data;
   assert.ok(retried.text.includes(target));
-  assert.equal(new URL(retried.link_preview_options.url).hostname,'tiktokez.com');
+  assert.equal(new URL(retried.link_preview_options.url).hostname,'kktiktok.com');
   calls.length=0;
   await update({update_id:++id,inline_query:{id:'tiktok-click-proxy',from:{id:5},query:raw}});
   const results=calls.find(c=>c.method==='answerInlineQuery').data.results;
@@ -1693,11 +1761,11 @@ test('storage safety carries across UTC days while daily row allowances reset',a
 test('repair checks alternatives and edits once, preserving the original destination and undo',async()=>{
   const chat=-7401,sent=await createPost('Context https://instagram.com/reel/RepairMe/?share_id=secret',chat),store=new Store(db);
   const before=await store.original(chat,sent.botId);providerCalls.length=0;calls.length=0;
-  providerResponse=url=>url.hostname==='uuinstagram.com'?publicVideo():new Response('',{status:403});
+  providerResponse=url=>url.hostname==='fxinstagram.com'?publicVideo():new Response('',{status:403});
   try {
     const response=await update(message('/repair',5,chat,{reply_to_message:{message_id:sent.botId}}));assert.equal(response.response.status,200);
     assert.equal(providerCalls.length,1);const edit=calls.find(c=>c.method==='editMessageText');assert.ok(edit);assert.match(edit.data.text,/href="https:\/\/instagram.com\/reel\/RepairMe\/"/);
-    assert.equal(edit.data.link_preview_options.url,'https://uuinstagram.com/reel/RepairMe/');assert.ok(!calls.some(c=>c.method==='deleteMessage'));
+    assert.equal(edit.data.link_preview_options.url,'https://fxinstagram.com/reel/RepairMe/');assert.ok(!calls.some(c=>c.method==='deleteMessage'));
     assert.equal((await store.original(chat,sent.botId)).original_json,before.original_json);
     assert.match(calls.at(-1).data.text,/repaired/);
     await db.prepare('DELETE FROM post_activity WHERE chat_id=?').bind(chat).run();calls.length=0;await update(message('/repair',5,chat,{reply_to_message:{message_id:sent.botId}}));assert.ok(!calls.some(c=>c.method==='editMessageText'));assert.match(calls.at(-1).data.text,/30 seconds/);assert.equal(providerCalls.length,1);
@@ -1711,16 +1779,16 @@ test('repair skips an Instagram error card served with HTTP 200', async () => {
     '<meta property="og:description" content="Post not found">';
   const unavailableCard = '<meta property="og:title" content="embeds.now">' +
     '<meta property="og:description" content="This doesn&#39;t exist anymore, is private, or isn&#39;t available in every region, so it can&#39;t be loaded.">';
-  const errorCards = {'uuinstagram.com': errorCard, 'toinstagram.com': unavailableCard};
+  const errorCards = {'fxinstagram.com': errorCard, 'mbedfx.app': unavailableCard};
   providerCalls.length = 0;
   calls.length = 0;
   providerResponse = url => Object.hasOwn(errorCards, url.hostname)
     ? new Response(errorCards[url.hostname]) : publicVideo();
   try {
     await update(message('/repair', 5, chat, {reply_to_message: {message_id: sent.botId}}));
-    assert.deepEqual(providerCalls.map(url => new URL(url).hostname), ['uuinstagram.com', 'toinstagram.com', 'zzinstagram.com']);
+    assert.deepEqual(providerCalls.map(url => new URL(url).hostname), ['fxinstagram.com', 'mbedfx.app', 'instagramfix.com']);
     const edit = calls.find(call => call.method === 'editMessageText');
-    assert.equal(edit.data.link_preview_options.url, 'https://zzinstagram.com/reel/DgKDChjK7IP/');
+    assert.equal(edit.data.link_preview_options.url, 'https://instagramfix.com/reel/DgKDChjK7IP/');
     assert.match(edit.data.text, /instagram\.com\/reel\/DgKDChjK7IP\//);
   } finally {
     providerResponse = null;
@@ -1765,17 +1833,17 @@ test('inconclusive repair preserves the preview and continues with the next prov
   const store = new Store(db);
   const before = JSON.parse((await store.post(chat, sent.botId)).state_json);
   providerCalls.length = 0;
-  providerResponse = url => url.hostname === 'fxinstagram.com'
+  providerResponse = url => url.hostname === 'zzinstagram.com'
     ? publicVideo()
-    : url.hostname === 'uuinstagram.com' ? publicCard() : new Response('', {status: 429});
+    : url.hostname === 'fxinstagram.com' ? publicCard() : new Response('', {status: 429});
   const repair = () => update(message('/repair', 5, chat, {reply_to_message: {message_id: sent.botId}}));
   try {
     calls.length = 0;
     await repair();
-    assert.deepEqual(providerCalls.map(url => new URL(url).hostname), ['uuinstagram.com', 'toinstagram.com', 'zzinstagram.com']);
+    assert.deepEqual(providerCalls.map(url => new URL(url).hostname), ['fxinstagram.com', 'mbedfx.app', 'instagramfix.com']);
     assert.ok(!calls.some(call => call.method === 'editMessageText'));
     const saved = JSON.parse((await store.post(chat, sent.botId)).state_json);
-    assert.equal(saved.links[0].repairAfter, 'zz');
+    assert.equal(saved.links[0].repairAfter, 'igfix');
     delete saved.links[0].repairAfter;
     assert.deepEqual(saved, before);
     assert.match(calls.at(-1).data.text, /Could not verify/);
@@ -1783,7 +1851,7 @@ test('inconclusive repair preserves the preview and continues with the next prov
     calls.length = 0;
     await repair();
     assert.equal(providerCalls.length, 4);
-    assert.match(calls.find(call => call.method === 'editMessageText').data.link_preview_options.url, /fxinstagram\.com/);
+    assert.match(calls.find(call => call.method === 'editMessageText').data.link_preview_options.url, /zzinstagram\.com/);
   } finally {
     providerResponse = null;
   }

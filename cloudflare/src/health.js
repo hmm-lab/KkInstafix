@@ -15,7 +15,8 @@ export const CONTENT_SAMPLES={
 // These are observation-only samples; landing/profile pages cannot justify a quarantine.
 export const OBSERVATION_SAMPLES={
   furtrack:'https://furtrack.com/p/826598',
-  reddit:'https://reddit.com/r/announcements/',facebook:'https://facebook.com/reel/1134423309335584/',threads:'https://threads.com/@zuck',
+  reddit:'https://www.reddit.com/r/PublicFreakout/comments/fcim8n/',
+  facebook:'https://facebook.com/reel/1134423309335584/',threads:'https://threads.com/@zuck/post/DTa3-B1EbTp',
   piviv:'https://pixiv.net/en',tumblr:'https://tumblr.com/staff',bilibili:'https://bilibili.com/video/BV1xx411c7mD',
   snapchat:'https://snapchat.com/add/team.snapchat',spotify:'https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8',
   twitch:'https://twitch.tv/nasa',ifunny:'https://ifunny.co/',furaffinity:'https://furaffinity.net/user/fender/',
@@ -144,7 +145,9 @@ export async function runHealthChecks(store,{net=fetch,stamp=Math.floor(Date.now
     const cfg=PROVIDERS[item.platform];
     const curated=CONTENT_SAMPLES[item.platform],samples=curated??[OBSERVATION_SAMPLES[item.platform]??'https://'+cfg.domains[0]+'/'];
     const results=[];
-    const probe=(raw,key)=>probeURL(applyProvider(raw,item.platform,key),net,expectsVideo(item.platform,raw));
+    // Only the curated Reddit clip is known to be a video from its post ID.
+    const probe=(raw,key)=>probeURL(applyProvider(raw,item.platform,key),net,
+      raw===OBSERVATION_SAMPLES.reddit||expectsVideo(item.platform,raw));
     for(const raw of samples)results.push(await probe(raw,item.provider));
     const previous=oldRows.find(r=>r.platform===item.platform&&r.provider===item.provider);
     let failures=previous?.failures??0,cooldown=previous?.cooldown_until??0,lastSuccess=previous?.last_success_at??0;
