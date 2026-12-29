@@ -16,6 +16,7 @@ const image=Uint8Array.of(255,216,255,224,0,16,255,217);
 const methods=[],downloads=[];
 const progressText='⏳ Preparing your preview…';
 let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false,sendGatewayError=false,deleteDenied=false;
+let telegramResponse;
 const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
@@ -26,13 +27,15 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
       const method=url.pathname.split('/').at(-1);
       let body;
       if(request.headers.get('content-type')?.startsWith('multipart/form-data')) {
-        const form=await request.formData(),attachment=form.get('video');
-        body={caption:form.get('caption'),chat_id:form.get('chat_id'),parse_mode:form.get('parse_mode'),
-          supports_streaming:form.get('supports_streaming'),upload:{name:attachment.name,size:attachment.size,type:attachment.type,
+        const form=await request.formData(),attachment=form.get('video')??form.get('photo');
+        body={...Object.fromEntries([...form].filter(([,value])=>typeof value==='string')),
+          upload:{name:attachment.name,size:attachment.size,type:attachment.type,
             prefix:[...new Uint8Array(await attachment.slice(0,16).arrayBuffer())],last:[...new Uint8Array(await attachment.slice(-1).arrayBuffer())]}};
       } else body=await request.json();
       const call={method,body};
       methods.push(call);
+      const override=telegramResponse?.(method,body);
+      if(override)return override;
       const messageId=200+100*id+methods.length;
       if(method==='sendVideo'&&nativeDelay)await new Promise(resolve=>setTimeout(resolve,nativeDelay));
       if(fileIdError&&body.video==='video-file-id')return Response.json({ok:false,error_code:400,description:'Invalid file id'});
@@ -519,6 +522,107 @@ test('a Telegram file ID avoids another copy and recovers if Telegram rejects th
     assert.deepEqual(methods.filter(call=>call.method==='sendVideo').map(call=>call.body.video),['video-file-id',first.video]);
     assert.deepEqual(downloads,[]);
   } finally {returnFileIds=false;fileIdError=false;mediaResponse=undefined;}
+});
+
+test('a failed Telegram URL fetch streams the same file once with the original topic, reply and caption',async()=>{
+  await resetBurst();
+  const url='https://instagram.com/reel/DirectUpload/';
+  downloads.length=0;
+  mediaResponse=reelResponse;
+  returnFileIds=true;
+  telegramResponse=(method,body)=>method==='sendVideo'&&body.video?.startsWith('https://')?
+    Response.json({ok:false,error_code:400,description:'Bad Request: failed to get HTTP URL content'},{status:400}):null;
+  try {
+    await post('My note #Friends '+url,-650,{message_thread_id:42,reply_to_message:{message_id:37}});
+    const attempts=methods.filter(m=>m.method==='sendVideo');
+    assert.equal(attempts.length,2);
+    const [first,second]=attempts.map(m=>m.body);
+    assert.match(first.video,/\/file$/);
+    assert.deepEqual(second.upload.prefix,[...video]);
+    assert.equal(second.caption,first.caption);
+    assert.match(second.caption,/My note #Friends/);
+    assert.equal(second.message_thread_id,'42');
+    assert.deepEqual(JSON.parse(second.reply_parameters),first.reply_parameters);
+    assert.equal(second.disable_notification,'true');
+    assert.equal(methods.some(m=>m.method==='sendMessage'),false);
+    assert.equal((await post(url,-651)).video,'video-file-id');
+    assert.equal(downloads.length,2);
+  } finally {telegramResponse=undefined;mediaResponse=undefined;returnFileIds=false;}
+});
+
+test('single photos use URL, multipart and saved-link delivery at the Telegram size boundaries',async()=>{
+  for(const [index,size] of [5_000_000,5_000_001,10_000_000,10_000_001].entries()) {
+    await resetBurst();
+    const bytes=new Uint8Array(size);
+    bytes.set(image);
+    mediaResponse=u=>u.hostname==='fxtwitter.com'?card('og:image','https://pbs.twimg.com/media/test.jpg'):file(bytes,'image/jpeg');
+    try {
+      const sent=await post('Sunset https://x.com/photographer/status/992'+index,-660-index);
+      if(size===5_000_000)assert.match(sent.photo,/\/file$/);
+      else if(size<=10_000_000){
+        assert.equal(sent.upload.name,'photo.jpg');
+        assert.equal(sent.upload.type,'image/jpeg');
+        assert.equal(sent.upload.size,size);
+        assert.equal(sent.supports_streaming,undefined);
+        assert.match(sent.caption,/Sunset/);
+      } else {
+        assert.ok(!methods.some(m=>m.method==='sendPhoto'));
+        assert.match(sent.text,/too large/);
+        assert.equal(sent.reply_markup.inline_keyboard[0][0].text,'Open saved copy');
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
+test('incomplete confirmations never trigger a second send, source deletion or replay',async()=>{
+  for(const [index,response] of [
+    ()=>new Response('gateway error',{status:400}),
+    ()=>Response.json({ok:true,result:null}),
+    ()=>Response.json({ok:true,result:{}}),
+    ()=>Response.json({ok:false,error_code:400,description:'WEBPAGE_CURL_FAILED'},{status:502}),
+  ].entries()) {
+    await resetBurst();
+    methods.length=0;
+    mediaResponse=reelResponse;
+    telegramResponse=method=>method==='sendVideo'?response():null;
+    const chat=-670-index;
+    const body={update_id:++id,message:{message_id:id,chat:{id:chat,type:'supergroup'},from:{id:45},
+      text:'https://instagram.com/reel/Uncertain'+index+'/'}};
+    try {
+      assert.equal((await webhook(body)).status,200);
+      assert.equal((await (await webhook(body)).json()).duplicate,true);
+      assert.deepEqual(methods.map(m=>m.method),['sendVideo']);
+      assert.equal(await db.prepare('SELECT 1 FROM message_originals WHERE chat_id=?').bind(chat).first(),null);
+    } finally {telegramResponse=undefined;mediaResponse=undefined;}
+  }
+});
+
+test('retry video uses the cached clip and can upload into the same preview after an explicit rejection',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=reelResponse;
+  const chat=-680;
+  const fetchFailure=()=>Response.json({ok:false,error_code:400,description:'Bad Request: WEBPAGE_CURL_FAILED'});
+  telegramResponse=(method,body)=>method==='sendVideo'?
+    (body.upload?Response.json({ok:false,error_code:400,description:'Attachment rejected'}):fetchFailure()):
+    method==='editMessageMedia'&&!body.upload?fetchFailure():null;
+  try {
+    await post('Watch https://instagram.com/reel/UploadRetry/',chat);
+    const preview=methods.find(m=>m.method==='sendMessage');
+    assert.ok(preview.body.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    assert.equal(methods.filter(m=>m.method==='sendVideo').length,2);
+    downloads.length=0;
+    await callback(chat,preview.result.message_id,'a:media');
+    const edits=methods.filter(m=>m.method==='editMessageMedia');
+    assert.equal(edits.length,2);
+    assert.equal(edits[1].body.message_id,String(preview.result.message_id));
+    const media=JSON.parse(edits[1].body.media);
+    assert.equal(media.media,'attach://video');
+    assert.match(media.caption,/Watch/);
+    assert.doesNotMatch(media.caption,/rejected/);
+    assert.equal(downloads.length,0);
+    assert.ok(!methods.some(m=>m.method.startsWith('send')));
+  } finally {telegramResponse=undefined;mediaResponse=undefined;}
 });
 
 test('status includes cache usage and auto-delete controls the group recovery window',async()=>{

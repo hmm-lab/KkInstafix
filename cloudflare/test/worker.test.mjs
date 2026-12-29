@@ -236,6 +236,31 @@ test('transport timeout is not blindly retried by fallback chain',async()=>{
   let count=0;const tg=new Telegram(token,async()=>{count++;throw new Error('timeout');});
   await assert.rejects(()=>tg.deliver(-1,'html','plain'),e=>e instanceof TelegramError&&e.code===0);assert.equal(count,1);
 });
+test('partial or repeated album receipts and malformed send confirmations stop without retrying',async()=>{
+  const saved={type:'image/jpeg',album:['https://example.org/a','https://example.org/b']};
+  for(const result of [[{message_id:1}],[{message_id:1},{message_id:1}],[{message_id:1},{}]]){
+    let count=0;
+    const tg=new Telegram('test',async()=>{count++;return Response.json({ok:true,result});});
+    await assert.rejects(()=>tg.sendSavedMedia(-1,saved,'caption',{}),e=>e instanceof TelegramError&&e.code===0);
+    assert.equal(count,1);
+  }
+  let attempts=0;
+  const tg=new Telegram('test',async()=>{attempts++;return new Response('Bad Request',{status:400});});
+  await assert.rejects(()=>tg.deliver(-1,'html','plain'),e=>e instanceof TelegramError&&e.code===0);
+  assert.equal(attempts,1);
+});
+test('a renewed copy with the same key and size cannot be uploaded for an older saved link',async()=>{
+  const expires=Math.floor(Date.now()/1000)+3600;
+  const saved={type:'video/mp4',key:'daily/sample',size:128,expires,url:'https://example.org/saved'};
+  let cancelled=false;
+  const tg=new Telegram('test',async()=>Response.json({ok:false,error_code:400,description:'WEBPAGE_CURL_FAILED'}));
+  const result=await tg.sendSavedMedia(-1,saved,'caption',{},async()=>({
+    body:new ReadableStream({cancel(){cancelled=true;}}),size:saved.size,
+    customMetadata:{expires:String(expires+1)},httpMetadata:{contentType:saved.type},
+  }));
+  assert.equal(result.messages,null);
+  assert.equal(cancelled,true);
+});
 
 
 test('interrupted pre-send processing remains retryable without concurrent duplicates',async()=>{

@@ -129,8 +129,15 @@ downloads try vxReddit first and use RedditEZ when the primary source fails
 and provider fallback is enabled. Both attempts share the 22-second deadline.
 The cache accepts
 images up to 12 MiB and MP4s up to 40 MiB, with a bounded download deadline.
-Videos above 20 MB are streamed from R2 as native Telegram uploads. Telegram's direct photo delivery has
-its own 5 MB limit. Larger saved photos can use the normal preview workflow.
+Videos above 20 MB and single photos over 5 MB through 10 MB stream from R2
+as multipart uploads. Larger photos use a link preview. The 5 MB per-photo
+limit for albums stays in place. Single attachments below the
+[Telegram URL limits](https://core.telegram.org/bots/api#sending-files)
+try a URL first. If Telegram explicitly rejects the URL download, the Worker
+can read the same file from R2 and upload it once within the 25-second delivery
+window. This costs at most one extra R2 read and one extra Telegram request.
+The provider is not contacted again. Size, content type and expiration must
+still match the saved copy.
 The private Standard bucket expires new objects under `daily/` after one day.
 Saved URLs for earlier objects retain their original expiration. The bot
 allows a burst of three acquisition attempts across all chats, replenishes one
@@ -143,7 +150,9 @@ expire with the file and can be used by anyone who has the link until then.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
 saved file expires. A definitive rejection of a cached ID permits a fresh
-upload. Uncertain delivery preserves the original Telegram message.
+upload. A rejected video can be retried on the same message while the saved
+copy is available. Timeouts, malformed responses and partial or duplicate
+album receipts leave the original Telegram message in place without resending.
 
 Recovery records follow the detected one-day Telegram auto-delete timer,
 with seven days used for other chats. Admins can choose `/retention auto`,

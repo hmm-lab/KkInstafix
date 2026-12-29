@@ -1,17 +1,23 @@
 import {hex} from './security.js';
 
 const TELEGRAM_URL_VIDEO_LIMIT=20_000_000;
+const TELEGRAM_URL_PHOTO_LIMIT=5_000_000;
+export const TELEGRAM_PHOTO_LIMIT=10_000_000;
 const TELEGRAM_UPLOAD_TIMEOUT_MS=25000;
+const uploadExtensions={'video/mp4':'mp4','image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
+const urlFetchFailure=/failed to get http url content|wrong type of (?:the )?web page content|webpage_(?:curl_failed|media_empty)|wrong file identifier\/http url specified/i;
+const confirmedMessage=message=>Number.isSafeInteger(message?.message_id)&&message.message_id>0;
 
 export function telegramFileIds(messages) {
   return (Array.isArray(messages)?messages:[messages]).map(message=>message?.video?.file_id??message?.photo?.at(-1)?.file_id);
 }
 
-function videoUpload(data,file,boundary) {
+function mediaUpload(data,file,boundary,field) {
+  const type=file.httpMetadata.contentType;
   const encoder=new TextEncoder();
   const fields=Object.entries(data).filter(([,value])=>value!==undefined).map(([name,value])=>
     `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${typeof value==='string'?value:JSON.stringify(value)}\r\n`);
-  const start=encoder.encode(fields.join('')+`--${boundary}\r\nContent-Disposition: form-data; name="video"; filename="video.mp4"\r\nContent-Type: video/mp4\r\n\r\n`);
+  const start=encoder.encode(fields.join('')+`--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${field}.${uploadExtensions[type]}"\r\nContent-Type: ${type}\r\n\r\n`);
   const end=encoder.encode(`\r\n--${boundary}--\r\n`);
   const reader=file.body.getReader();
   const source=new ReadableStream({
@@ -43,8 +49,16 @@ export class Telegram {
       method:'POST',headers,body:payload,signal,
     });} catch {throw new TelegramError(0,'Telegram network request did not complete');}
     let body;
-    try {body=await response.json();} catch {throw new TelegramError(response.status,'Invalid Telegram API response');}
-    if (!body.ok) throw new TelegramError(body.error_code??response.status,body.description??'Telegram API error',body.parameters?.retry_after);
+    try {body=await response.json();} catch {throw new TelegramError(0,'Invalid Telegram API response');}
+    // A proxy error page or a mismatched status is not a confirmed rejection.
+    if(body?.ok===false&&Number.isInteger(body.error_code)&&body.error_code>=400&&
+        (response.ok||response.status===body.error_code)) {
+      throw new TelegramError(body.error_code,body.description??'Telegram API error',body.parameters?.retry_after);
+    }
+    if(!response.ok||body?.ok!==true||body.result==null||
+        (method==='sendMessage'&&!confirmedMessage(body.result))) {
+      throw new TelegramError(0,'Invalid Telegram API response');
+    }
     return body.result;
   }
   async send(chat,text,options={}) {return this.call('sendMessage',{chat_id:chat,text,disable_notification:true,...options});}
@@ -69,6 +83,7 @@ export class Telegram {
   }
   async sendSavedMedia(chat,saved,caption,options,openFile,ids=null,editMessageId=null) {
     const video=saved.type==='video/mp4';
+    const deadline=Date.now()+TELEGRAM_UPLOAD_TIMEOUT_MS;
     const data={chat_id:chat,caption,parse_mode:'HTML',disable_notification:true,...options};
     const field=video?'video':'photo';
     const method=editMessageId?'editMessageMedia':video?'sendVideo':'sendPhoto';
@@ -77,7 +92,7 @@ export class Telegram {
         reply_markup:{inline_keyboard:[]}}:
       {...data,[field]:media,supports_streaming:video||undefined};
     if(editMessageId&&saved.album)return {messages:null,reused:false};
-    const send=async cached=>{
+    const deliver=async cached=>{
       if(saved.album) {
         const {caption,parse_mode,...albumData}=data;
         return this.call('sendMediaGroup',{...albumData,media:saved.album.map((url,index)=>({
@@ -85,18 +100,34 @@ export class Telegram {
         }))});
       }
       if(cached)return this.call(method,input(cached[0]));
-      // Telegram's URL fetch limit for photos is 5 MB.
-      if(!video&&saved.size>5_000_000)return null;
-      if(video&&saved.size>TELEGRAM_URL_VIDEO_LIMIT) {
-        const file=await openFile(saved.key).catch(()=>null);
-        if(!file?.body)return null;
-        if(file.size!==saved.size||file.httpMetadata?.contentType!=='video/mp4') {
-          await file.body.cancel().catch(()=>{});return null;
+      if(!video&&saved.size>TELEGRAM_PHOTO_LIMIT)return null;
+      if(saved.size<=(video?TELEGRAM_URL_VIDEO_LIMIT:TELEGRAM_URL_PHOTO_LIMIT)) {
+        try {return await this.call(method,input(saved.url+'/file'));}
+        catch(error) {
+          // A failed URL download can be recovered from R2 without asking the
+          // provider again. Never repeat ambiguous sends or unrelated errors.
+          if(!(error instanceof TelegramError)||error.code!==400||!urlFetchFailure.test(error.message))throw error;
         }
-        const upload=editMessageId?input('attach://video'):{...data,supports_streaming:true};
-        return this.uploadVideo(upload,file,method);
       }
-      return this.call(method,input(saved.url+'/file'));
+      const file=await openFile(saved.key).catch(()=>null);
+      if(!file?.body)return null;
+      const remaining=deadline-Date.now();
+      if(remaining<=0||file.size!==saved.size||file.httpMetadata?.contentType!==saved.type||
+          !Object.hasOwn(uploadExtensions,saved.type)||file.customMetadata?.expires!==String(saved.expires)||
+          saved.expires*1000<=Date.now()) {
+        await file.body.cancel().catch(()=>{});return null;
+      }
+      const upload=editMessageId?input('attach://'+field):{...data,supports_streaming:video||undefined};
+      return this.uploadMedia(upload,file,method,field,remaining);
+    };
+    const send=async cached=>{
+      const result=await deliver(cached);
+      if(result===null||(editMessageId&&result===true))return result;
+      const confirmed=saved.album?Array.isArray(result)&&result.length===saved.album.length&&
+        result.every(confirmedMessage)&&new Set(result.map(m=>m.message_id)).size===result.length:
+        confirmedMessage(result)&&(!editMessageId||result.message_id===editMessageId);
+      if(!confirmed)throw new TelegramError(0,'Telegram media delivery was not confirmed');
+      return result;
     };
     try {
       if(ids?.length===(saved.album?.length??1)&&ids.every(id=>typeof id==='string'&&id)) {
@@ -120,11 +151,11 @@ export class Telegram {
       throw error;
     }
   }
-  async uploadVideo(data,file,method='sendVideo') {
+  async uploadMedia(data,file,method,field,timeout) {
     const boundary='kkinstafix-'+hex(crypto.getRandomValues(new Uint8Array(16)));
     const cancel=new AbortController();
-    const signal=AbortSignal.any([AbortSignal.timeout(TELEGRAM_UPLOAD_TIMEOUT_MS),cancel.signal]);
-    const {source,readable,writable}=videoUpload(data,file,boundary);
+    const signal=AbortSignal.any([AbortSignal.timeout(timeout),cancel.signal]);
+    const {source,readable,writable}=mediaUpload(data,file,boundary,field);
     try {
       const [sent]=await Promise.all([
         this.request(method,{headers:{'Content-Type':`multipart/form-data; boundary=${boundary}`},body:readable,signal}),

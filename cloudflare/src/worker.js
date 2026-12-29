@@ -10,7 +10,7 @@ import {captureOriginal,hasProtectedLinks} from './formatting.js';
 import {runHealthChecks} from './health.js';
 import {messageLinks,messageSource,formatRepost} from './messages.js';
 import {Store,DEFAULTS} from './store.js';
-import {Telegram,TelegramError,telegramFileIds} from './telegram.js';
+import {Telegram,TelegramError,telegramFileIds,TELEGRAM_PHOTO_LIMIT} from './telegram.js';
 import {command,callback} from './commands.js';
 import {readBounded,matchesSecret,hash,seal,unseal} from './security.js';
 import {SETUP_HTML} from './setup.js';
@@ -176,7 +176,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     const captionLength=(fallback?.text??plain).length;
     let attachment;
     if(standalone&&saved) {
-      if(!saved.album&&saved.type.startsWith('image/')&&saved.size>5_000_000) {
+      if(!saved.album&&saved.type.startsWith('image/')&&saved.size>TELEGRAM_PHOTO_LIMIT) {
         selected.mediaStatus='photo_size';
       } else if(captionLength<=1024) {
         const ids=await store.telegramMediaIds(saved.key,saved.expires).catch(()=>null);
