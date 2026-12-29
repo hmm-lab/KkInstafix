@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.8] - 2026-12-29
+
+### Fixed
+
+- Try FxInstagram for Reels and confirmed Instagram videos when mBedFX and Embeds.now cannot supply the clip. The extra attempt shares the existing 26-second deadline and respects chat settings, provider cooldowns and request limits.
+- Require an exact shortcode match and a valid MP4 header before saving a clip from FxInstagram. Keep **Retry video** when a provider only returns a poster.
+
 ## [2.5.7] - 2026-12-29
 
 ### Fixed

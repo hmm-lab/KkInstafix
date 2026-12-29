@@ -145,7 +145,7 @@ async function rewrite(msg,update,store,tg,ctx) {
     const selected=post.links[post.preview_index];
     if(!protectedLinks) {
       if(ctx.media&&canSaveMedia(selected))finishProgress??=startProgress();
-      await preferSavedMedia(selected,ctx,store,tg.net,{save:true,fallback:settings.provider_fallback!==0});
+      await preferSavedMedia(selected,ctx,store,tg.net,{save:true,fallback:settings.provider_fallback!==0,health:state.health});
     }
     // A companion reply preserves the full original when expansion exceeds
     // Telegram's limit. Very long URLs use short clickable labels instead.
