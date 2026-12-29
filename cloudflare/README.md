@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.2
+- Release: 2.5.3
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -152,7 +152,15 @@ allows a burst of three acquisition attempts across all chats, replenishes one
 attempt per minute, and serializes new saves to preserve the limit of 119 files
 and about 5 GB of stored media. A single
 acquisition may try two sources within 26 seconds for Instagram, Facebook and
-TikTok videos. The first source gets up to 14 seconds to supply headers.
+TikTok videos. When a backup is enabled, the first source gets up to
+14 seconds (9 for Reddit) to supply headers and the first 16 KiB of video,
+or the whole file if smaller. The Worker checks the first MP4 box type and
+size before opening an R2 write. It streams those bytes and the remainder
+in order. This catches error pages and stalled starts without an additional
+probe or storage request. The check cannot verify every frame or audio track.
+Later transfer failures still use the original shared deadline and manual retry.
+When a provider identifies a video in a regular post, **Retry video** keeps
+looking for a clip even if a later response only contains a poster.
 `/status` reports a five-minute cached R2 usage snapshot. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
 The saved page fits phone screens, shows the expiry time in UTC and offers
@@ -170,8 +178,8 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-For a rollback of 2.5.2, restore the preceding Worker version (2.5.1,
-build `7271659`) and verify its build and saved-media binding at `/health`.
+For a rollback of 2.5.3, restore the preceding Worker version (2.5.2,
+build `1ffe3c2`) and verify its build and saved-media binding at `/health`.
 There is no data migration. Existing signed links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
