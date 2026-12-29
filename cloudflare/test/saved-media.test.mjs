@@ -480,6 +480,105 @@ test('Reddit uses the second renderer when the first one cannot deliver the vide
   }
 });
 
+test('an incomplete Reddit video start uses the alternate before saving or sending',async()=>{
+  const primary='https://vxreddit.com/redditvideo.mp4?'+new URLSearchParams({
+    video_url:'https://v.redd.it/partial/CMAF_720.m3u8',audio_url:'https://v.redd.it/partial/CMAF_AUDIO_128.m3u8',
+  });
+  const alternate='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({
+    videoUrl:'https://v.redd.it/partial/CMAF_720.mp4',audioUrl:'https://v.redd.it/partial/CMAF_AUDIO_128.mp4',headers:'{}',
+  });
+  const bytes=new Uint8Array(48013);
+  bytes.set(video);
+  for(let i=video.length;i<bytes.length;i++)bytes[i]=i%251;
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=url=>{
+    if(url.hostname==='vxreddit.com')return card('og:video',primary);
+    if(url.hostname==='renders.vxreddit.com')return file(video,'video/mp4',bytes.length);
+    if(url.hostname==='embedez.com')return card('og:video',alternate);
+    if(url.href===alternate)return file(bytes,'video/mp4');
+  };
+  try {
+    const sent=await post('A clip https://reddit.com/r/videos/comments/partial/',-735);
+    assert.equal(downloads.at(-1),alternate);
+    assert.equal(downloads.length,4);
+    assert.equal(methods.filter(call=>call.method==='sendVideo').length,1);
+    assert.match(sent.caption,/A clip/);
+    const copy=await request(new URL(sent.video).pathname);
+    assert.deepEqual(new Uint8Array(await copy.arrayBuffer()),bytes);
+    downloads.length=0;
+    assert.equal((await post('https://www.reddit.com/comments/partial/',-736)).video,sent.video);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('a mislabeled video cannot be cached or delivered, including with fallback disabled',async()=>{
+  await db.prepare('INSERT INTO chat_settings(chat_id,provider_fallback) VALUES(-737,0)').run();
+  const errorPage=new TextEncoder().encode('<html><title>Temporarily unavailable</title></html>');
+  try {
+    for(const [id,chat,bad] of [['WrongMime',-737,errorPage],['WrongPoster',-738,image],['WrongSize',-739,Uint8Array.of(0,0,10,0,...video.slice(4))]]) {
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>{
+        if(u.hostname==='ig.embeds.now')return card('og:video','https://embeds.now/media/ig/'+id+'/1.mp4');
+        if(u.pathname.startsWith('/ig/'))return card('og:video','https://mbedfx.app/_media/video.mp4');
+        return file(bad,'video/mp4');
+      };
+      const sent=await post('https://instagram.com/reel/'+id+'/',chat);
+      assert.equal(downloads.length,chat===-737?2:4);
+      assert.ok(!methods.some(call=>['sendPhoto','sendVideo'].includes(call.method)));
+      assert.match(sent.text,/incomplete|unreadable/);
+      assert.ok(sent.reply_markup.inline_keyboard.flat().some(button=>button.text==='Retry video'));
+      const bucket=await mf.getR2Bucket('MEDIA_BUCKET');
+      assert.equal(await bucket.head('daily/'+digest('ig:/reel/'+id)),null);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('a failed video on a regular X post keeps Retry video and ignores later posters',async()=>{
+  const url='https://x.com/alex/status/7301123';
+  const clip='https://video.twimg.com/ext_tw_video/7301123/vid/clip.mp4';
+  await resetBurst();
+  mediaResponse=u=>u.href===clip?file(image,'video/mp4'):card('og:video',clip);
+  try {
+    const preview=await post(url,-740);
+    assert.ok(preview.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-740').first();
+    downloads.length=0;
+    mediaResponse=()=>card('og:image','https://pbs.twimg.com/media/poster.jpg');
+    await callback(-740,row.bot_msg_id,'a:media');
+    assert.equal(downloads.length,1);
+    const edit=methods.find(call=>call.method==='editMessageText');
+    assert.ok(edit.body.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    assert.match(edit.body.text,/thumbnail/);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('a regular Instagram post retries a failed clip without saving a photo instead',async()=>{
+  const url='https://instagram.com/p/RetryPost/';
+  const clip='https://mbedfx.app/_media/clip.mp4';
+  const poster='https://mbedfx.app/_media/ig%3Ap%3ARetryPost/0';
+  await resetBurst();
+  let retry=false;
+  mediaResponse=u=>{
+    if(u.pathname==='/_api/v1')return Response.json({post:{platform:'ig',canonical:url,
+      media:retry?[{kind:'image',url:poster}]:[]}});
+    if(u.href===clip)return file(retry?video:image,'video/mp4');
+    if(u.href===poster)return file(image,'image/jpeg');
+    return u.hostname==='mbedfx.app'?card('og:video',clip):card('og:image',poster);
+  };
+  try {
+    const preview=await post(url,-741);
+    assert.ok(preview.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-741').first();
+    retry=true;
+    downloads.length=0;
+    await callback(-741,row.bot_msg_id,'a:media');
+    assert.ok(!downloads.includes(poster));
+    assert.equal(methods.find(call=>call.method==='editMessageMedia')?.body.media.type,'video');
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
 test('Reddit video cards with only a poster use the second source or keep Retry video',async()=>{
   const poster='https://i.redd.it/poster.jpg';
   const clip='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({

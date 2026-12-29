@@ -74,6 +74,7 @@ const mediaMessages={
   thumbnail:'The source only returned a thumbnail.',
   source:'The source didn’t supply a file the bot could save.',
   timeout:'The media source took too long.',
+  incomplete:'The video source returned an incomplete or unreadable file.',
   size:'The file exceeds the saved-media size limit.',
   busy:'The bot is busy with other downloads. Try again shortly.',
   full:'The saved-media cache is full.',
@@ -227,6 +228,27 @@ async function embedEzRedditVideo(raw,base,canonical,get) {
   return get(file.href);
 }
 
+// A provider can send successful headers and then stall, or serve an error
+// page as video/mp4. Keep the first provider timer running through startup.
+async function videoStart(body,size) {
+  if(size<16)return null;
+  const length=Math.min(size,16384);
+  const reader=body.getReader({mode:'byob'});
+  try {
+    const {value}=await reader.readAtLeast(length,new Uint8Array(length));
+    if(value?.byteLength!==length)return null;
+    const box=new DataView(value.buffer,value.byteOffset,value.byteLength);
+    const boxSize=box.getUint32(0);
+    const type=String.fromCharCode(...value.subarray(4,8));
+    if(!['ftyp','moov','mdat','free','wide','skip'].includes(type))return null;
+    // MP4 boxes may extend to EOF (0) or have a 64-bit size (1).
+    const lengthBytes=boxSize===1?16:8;
+    const total=boxSize===1?Number(box.getBigUint64(8)):boxSize||size;
+    if(total>size||total<lengthBytes+(type==='ftyp'?8:0))return null;
+    return value;
+  } finally {reader.releaseLock();}
+}
+
 async function checkedFile(response,video,signal) {
   if(!response)return {status:'source'};
   const type=contentType(response),size=Number(response.headers.get('content-length'));
@@ -237,7 +259,12 @@ async function checkedFile(response,video,signal) {
     await response.body?.cancel();
     return {status:acceptable&&size>(video?MAX_VIDEO_BYTES:MAX_IMAGE_BYTES)?'size':'source'};
   }
-  return {response,type,size,signal};
+  const start=video?await videoStart(response.body,size):null;
+  if(video&&!start) {
+    await response.body.cancel();
+    return {status:'incomplete'};
+  }
+  return {response,type,size,signal,start};
 }
 
 function mediaMatch(url,platform,source) {
@@ -297,7 +324,7 @@ async function imageFiles(urls,base,get,signal,slots) {
   return files;
 }
 
-async function instagramAlbum(source,target,get,signal,slots) {
+async function instagramAlbum(source,target,get,signal,slots,videoExpected) {
   const api=new URL('/_api/v1',target);
   api.searchParams.set('url',source);
   const response=await get(api.href);
@@ -311,7 +338,7 @@ async function instagramAlbum(source,target,get,signal,slots) {
   if(post?.platform!=='ig'||!canonical||!['instagram.com','www.instagram.com'].includes(canonical.hostname)||
       canonical.pathname.replace(/\/$/,'')!=='/p/'+shortcode)return null;
   if(post.spoiler||post.sensitive||post.adult)return {status:'protected'};
-  if(!Array.isArray(post.media))return null;
+  if(videoExpected||!Array.isArray(post.media))return null;
   // Keep the original order, and never treat a video poster as a gallery photo.
   const images=post.media.slice(0,MAX_ALBUM_FILES).filter((item,index)=>{
     if(item?.kind!=='image'||item.still||typeof item.url!=='string')return false;
@@ -333,7 +360,7 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   const get=url=>net(url,{redirect:'manual',signal,
     headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
   if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
-    const album=await instagramAlbum(source,target,get,signal,slots);
+    const album=await instagramAlbum(source,target,get,signal,slots,evidence.video);
     if(album)return album;
     if(signal.aborted)return {status:'timeout'};
   }
@@ -354,13 +381,16 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   // A video card can have only a poster while its render is unavailable.
   // Keep that evidence for the alternate source and subsequent retries.
   if(platform==='reddit'&&(/^video(?:\.|$)/i.test(values['og:type']??'')||
-      /^video\//i.test(values['og:video:type']??'')||(video&&usableMetadata(body,'text/html',true,values)))) {
+      /^video\//i.test(values['og:video:type']??''))) {
     evidence.video=true;
   }
   const requireVideo=expectsVideo(platform,source)||evidence.video||redditFallback;
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
   if(requireVideo&&!video&&image)return {status:'thumbnail'};
   if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};
+  // Ordinary post URLs can contain videos too. Remember that through a failed
+  // transfer so another provider or a manual retry cannot substitute a poster.
+  if(video)evidence.video=true;
   const context=mediaContext(values);
   if(!video&&gallery.length>1) {
     const files=await imageFiles(gallery,target,get,signal,slots);
@@ -426,13 +456,22 @@ export async function savedMediaStatus(media,store) {
   } catch {return '\n\nSaved-media usage is temporarily unavailable.';}
 }
 
+async function writeFile(file,writable,signal) {
+  if(file.start) {
+    const writer=writable.getWriter();
+    try {await writer.write(file.start);}
+    finally {writer.releaseLock();}
+  }
+  await file.response.body.pipeTo(writable,{signal});
+}
+
 async function saveFile(bucket,key,file,metadata,condition) {
   const {readable,writable}=new FixedLengthStream(file.size);
   const pipe=new AbortController();
   try {
     const [object]=await Promise.all([
       bucket.put(key,readable,{onlyIf:condition,httpMetadata:{contentType:file.type},customMetadata:metadata}),
-      file.response.body.pipeTo(writable,{signal:AbortSignal.any([file.signal,pipe.signal])}),
+      writeFile(file,writable,AbortSignal.any([file.signal,pipe.signal])),
     ]);
     return object;
   } finally {pipe.abort();}
@@ -506,6 +545,7 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
     }
     const expires=Number(object?.customMetadata?.expires);
     if(!Number.isSafeInteger(expires)||expires<=now||!MEDIA_TYPES.has(object?.httpMetadata?.contentType))return unavailable('source');
+    if(link.videoExpected&&object.httpMetadata.contentType!=='video/mp4')return unavailable('thumbnail');
     const cryptoKey=await signingKey(ctx.media.secret);
     const url=await signedUrl(ctx.media,key,expires,cryptoKey);
     const children=albumKeys(object);

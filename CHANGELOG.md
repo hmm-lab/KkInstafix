@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.3] - 2026-12-29
+
+### Fixed
+
+- Try the available backup if a video source stalls during startup or sends an error page as MP4. Both sources share the existing time and request budgets.
+- Keep **Retry video** on regular posts identified as videos and skip poster images on later attempts.
+
 ## [2.5.2] - 2026-12-29
 
 ### Fixed
