@@ -27,10 +27,17 @@ const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',impo
       const method=url.pathname.split('/').at(-1);
       let body;
       if(request.headers.get('content-type')?.startsWith('multipart/form-data')) {
-        const form=await request.formData(),attachment=form.get('video')??form.get('photo');
-        body={...Object.fromEntries([...form].filter(([,value])=>typeof value==='string')),
-          upload:{name:attachment.name,size:attachment.size,type:attachment.type,
-            prefix:[...new Uint8Array(await attachment.slice(0,16).arrayBuffer())],last:[...new Uint8Array(await attachment.slice(-1).arrayBuffer())]}};
+        const form=await request.formData();
+        body=Object.fromEntries([...form].filter(([,value])=>typeof value==='string'));
+        const describe=async attachment=>({name:attachment.name,size:attachment.size,type:attachment.type,
+          prefix:[...new Uint8Array(await attachment.slice(0,16).arrayBuffer())],last:[...new Uint8Array(await attachment.slice(-1).arrayBuffer())]});
+        if(method==='sendMediaGroup') {
+          body.media=JSON.parse(body.media);
+          body.uploads=await Promise.all(body.media.map(async item=>{
+            const attachment=form.get(item.media.slice('attach://'.length));
+            return {...await describe(attachment),digest:digest(new Uint8Array(await attachment.arrayBuffer()))};
+          }));
+        } else body.upload=await describe(form.get('video')??form.get('photo'));
       } else body=await request.json();
       const call={method,body};
       methods.push(call);
@@ -910,6 +917,82 @@ test('valid Instagram carousels and Reddit galleries send up to four photos with
   } finally {mediaResponse=undefined;}
 });
 
+const gallerySource=u=>{
+  if(u.hostname==='vxreddit.com')return new Response('<meta property="og:title" content="By the sea">'+
+    [0,1,2,3].map(i=>'<meta property="og:image" content="https://i.redd.it/coast'+i+'.jpg">').join(''),
+    {headers:{'Content-Type':'text/html'}});
+  const index=Number(u.pathname.match(/coast(\d)/)[1]);
+  return file(Uint8Array.of(...image,index),index===1?'image/png':'image/jpeg');
+};
+const albumFetchError=()=>Response.json({ok:false,error_code:400,description:'Bad Request: failed to send message #2 with the error message "WEBPAGE_CURL_FAILED"'},{status:400});
+
+test('a rejected album URL recovers the ordered photos from storage and reuses the confirmed IDs',async()=>{
+  const url='https://reddit.com/r/photos/comments/albumretry/';
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=gallerySource;
+  telegramResponse=(method,body)=>method==='sendMediaGroup'&&body.media[0].media.startsWith('https://')?albumFetchError():null;
+  try {
+    await post('My trip #Friends '+url,-751,{message_thread_id:42,reply_to_message:{message_id:17}});
+    const groups=methods.filter(m=>m.method==='sendMediaGroup');
+    assert.equal(groups.length,2);
+    const [first,second]=groups.map(g=>g.body);
+    assert.deepEqual(second.media,first.media.map((item,i)=>({...item,media:'attach://photo'+i})));
+    assert.match(second.media[0].caption,/By the sea/);
+    assert.match(second.media[0].caption,/My trip #Friends/);
+    assert.equal(second.message_thread_id,'42');
+    assert.deepEqual(JSON.parse(second.reply_parameters),first.reply_parameters);
+    assert.equal(second.disable_notification,'true');
+    assert.deepEqual(second.uploads.map(item=>item.name),['photo0.jpg','photo1.png','photo2.jpg','photo3.jpg']);
+    assert.deepEqual(second.uploads.map(item=>item.prefix),[0,1,2,3].map(i=>[...image,i]));
+    assert.ok(!methods.some(m=>m.method==='sendMessage'||m.method==='sendPhoto'));
+    assert.ok(methods.some(m=>m.method==='deleteMessage'&&m.body.message_id===id));
+    assert.equal(downloads.length,5);
+    const diagnosis=await post('/diagnose',-751,{reply_to_message:{message_id:groups[1].result[0].message_id}});
+    assert.match(diagnosis.text,/Last media result.*Telegram confirmed an album of 4 photos/);
+    const undo=await post('/undo',-751,{reply_to_message:{message_id:groups[1].result[3].message_id}});
+    assert.equal(undo.text,'My trip #Friends '+url);
+    downloads.length=0;
+    const repeat=await post(url,-752);
+    assert.deepEqual(repeat.media.map(item=>item.media),['album-0','album-1','album-2','album-3']);
+    assert.equal(downloads.length,0);
+  } finally {telegramResponse=undefined;mediaResponse=undefined;}
+});
+
+test('an incomplete album upload receipt keeps the source and replay sends nothing',async()=>{
+  await resetBurst();
+  methods.length=0;
+  mediaResponse=gallerySource;
+  telegramResponse=(method,body)=>method==='sendMediaGroup'?
+    (body.uploads?Response.json({ok:true,result:[{message_id:11}]}):albumFetchError()):null;
+  const payload={update_id:++id,message:{message_id:id,chat:{id:-753,type:'supergroup'},from:{id:45},
+    text:'https://reddit.com/r/photos/comments/albumuncertain/'}};
+  try {
+    assert.equal((await webhook(payload)).status,200);
+    assert.equal((await (await webhook(payload)).json()).duplicate,true);
+    assert.deepEqual(methods.map(m=>m.method),['sendMediaGroup','sendMediaGroup']);
+    assert.equal(await db.prepare('SELECT 1 FROM message_originals WHERE chat_id=-753').first(),null);
+  } finally {telegramResponse=undefined;mediaResponse=undefined;}
+});
+
+test('diagnose distinguishes a confirmed video, a photo and a saved link preview',async()=>{
+  await resetBurst();
+  const reel='https://instagram.com/reel/DeliveryReport/';
+  const photo='https://x.com/artist/status/134987';
+  mediaResponse=u=>u.hostname==='fxtwitter.com'?card('og:image','https://pbs.twimg.com/media/report.jpg'):
+    u.hostname==='pbs.twimg.com'?file(image,'image/jpeg'):reelResponse(u);
+  try {
+    for(const [chat,text,expected] of [[-754,reel,/Telegram confirmed a video/],[-755,photo,/Telegram confirmed a photo/],
+      [-756,reel+' https://youtu.be/AnotherClip',/saved copy was available for this preview/]]) {
+      await post(text,chat);
+      const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=?').bind(chat).first();
+      const report=await post('/diagnose',chat,{reply_to_message:{message_id:row.bot_msg_id}});
+      assert.match(report.text,expected);
+      assert.doesNotMatch(report.text,/\/saved\//);
+    }
+  } finally {mediaResponse=undefined;}
+});
+
 test('a Telegram file ID avoids another copy and recovers if Telegram rejects the ID',async()=>{
   const url='https://instagram.com/reel/FileId/';
   await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
@@ -1154,6 +1237,9 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
     ['TikTok short link','https://vm.tiktok.com/ZGdX34HQg/','tiktok:7708770474159033608','audio'],
   ];
   const trace=[];
+  // Force the URL failure locally to compare the multipart upload against
+  // real provider photos. Never send a sample to a Telegram chat.
+  telegramResponse=(method,body)=>method==='sendMediaGroup'&&!body.uploads?albumFetchError():null;
   mediaResponse=async (url,request)=>{
     try {
       const response=await fetch(url,{method:request.method,headers:request.headers,redirect:'manual',signal:AbortSignal.timeout(25000)});
@@ -1177,6 +1263,10 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
       if(expected==='album') {
         assert.ok(sent.media?.length>=2,'Delivery must use a Telegram album');
         for(const child of root.customMetadata.album.split(','))objects.push(await bucket.get(child));
+        const groups=methods.filter(call=>call.method==='sendMediaGroup');
+        assert.equal(groups.length,2);
+        assert.equal(groups[1].body.uploads.length,objects.length);
+        assert.equal(groups[1].result.length,objects.length);
       } else {
         assert.ok(sent.supports_streaming,'Delivery must use a Telegram video');
         if(minBytes) {
@@ -1184,10 +1274,15 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
           assert.ok(root.size>minBytes);
         }
       }
-      for(const object of objects) {
+      for(const [index,object] of objects.entries()) {
         assert.ok(object?.size>0);
         const path=join(folder,'sample');
-        await writeFile(path,new Uint8Array(await object.arrayBuffer()));
+        const bytes=new Uint8Array(await object.arrayBuffer());
+        if(expected==='album') {
+          const uploaded=methods.find(call=>call.body.uploads).body.uploads[index];
+          assert.equal(uploaded.digest,digest(bytes));
+        }
+        await writeFile(path,bytes);
         const probe=spawnSync('ffprobe',['-v','error','-show_entries','stream=codec_type,width,height',
           '-of','json',path],{encoding:'utf8'});
         assert.ifError(probe.error);
@@ -1199,6 +1294,7 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
     });
   } finally {
     mediaResponse=undefined;
+    telegramResponse=undefined;
     await rm(folder,{recursive:true,force:true});
   }
 });

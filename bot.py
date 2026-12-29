@@ -320,11 +320,12 @@ SAMPLE_URLS = {
     "twitter": "https://twitter.com/jack/status/20",           # the first-ever tweet
     "spotify": "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",  # Never Gonna Give You Up
     "facebook": "https://www.facebook.com/reel/1134423309335584/",
-    # Official accounts / channels (won't disappear).
-    "tiktok": "https://www.tiktok.com/@nasa",
-    "reddit": "https://www.reddit.com/r/announcements/",
-    "threads": "https://www.threads.net/@zuck",
-    "bluesky": "https://bsky.app/profile/bsky.app",
+    # Public posts exercise the provider routes used in chat.
+    "tiktok": "https://www.tiktok.com/@mxmtoon/video/7354154112285527339",
+    "reddit": "https://www.reddit.com/r/PublicFreakout/comments/fcim8n/",
+    "threads": "https://threads.com/@zuck/post/DTa3-B1EbTp",
+    "bluesky": "https://bsky.app/profile/bsky.app/post/3n22yg6lg2k2f",
+    # Official accounts / channels.
     "tumblr": "https://www.tumblr.com/staff",
     "bilibili": "https://space.bilibili.com/546195",           # 老番茄, a top creator
     "twitch": "https://www.twitch.tv/nasa",

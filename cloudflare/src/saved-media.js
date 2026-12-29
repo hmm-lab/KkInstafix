@@ -496,6 +496,39 @@ function albumKeys(object) {
   return (object?.customMetadata?.album??'').split(',').filter(key=>/^daily\/[a-f0-9]{64}$/.test(key)).slice(0,MAX_ALBUM_FILES-1);
 }
 
+// Only an explicit Telegram URL rejection needs the album bodies. Read the
+// current manifest from R2 and require the same ordered, unexpired photos.
+export async function openSavedAlbum(saved,openFile,deadline) {
+  const until=Math.min(deadline,saved.expires*1000);
+  if(!(until>Date.now())||!Array.isArray(saved.album)||saved.album.length<2||saved.album.length>MAX_ALBUM_FILES||
+      saved.album[0]!==saved.url)return null;
+  const read=async key=>{try{return await openFile(key);}catch{return null;}};
+  const root=await read(saved.key);
+  const files=[root];
+  let ready=false;
+  try {
+    if(!root?.body||root.size!==saved.size||root.httpMetadata?.contentType!==saved.type||
+        root.customMetadata?.expires!==String(saved.expires))return null;
+    const keys=[saved.key,...albumKeys(root)],origin=new URL(saved.url).origin;
+    if(keys.length!==saved.album.length||new Set(keys).size!==keys.length||
+        !keys.every((key,i)=>saved.album[i].startsWith(origin+'/saved/'+key+'/'+saved.expires+'/')))return null;
+    files.push(...await Promise.all(keys.slice(1).map(read)));
+    let bytes=0;
+    for(const file of files) {
+      const type=file?.httpMetadata?.contentType;
+      if(!file?.body||file.customMetadata?.expires!==String(saved.expires)||
+          !MEDIA_TYPES.has(type)||!type.startsWith('image/')||!Number.isSafeInteger(file.size)||
+          file.size<=0||file.size>MAX_TELEGRAM_PHOTO_BYTES)return null;
+      bytes+=file.size;
+    }
+    if(bytes>MAX_IMAGE_BYTES||Date.now()>=until)return null;
+    ready=true;
+    return files;
+  } finally {
+    if(!ready)await Promise.allSettled(files.map(file=>file?.body?.cancel()));
+  }
+}
+
 async function signedUrl(media,key,expires,cryptoKey) {
   const signature=hex(await crypto.subtle.sign('HMAC',cryptoKey,message(key,expires)));
   return new URL('/saved/'+key+'/'+expires+'/'+signature,media.origin).href;

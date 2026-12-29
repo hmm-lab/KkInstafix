@@ -6,7 +6,7 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Cloudflare release: **2.5.4** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.6** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
@@ -28,7 +28,7 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. The Worker supports videos up to 40 MiB, single photos up to 10 MB and albums of up to four photos. New Cloudflare copies expire after 24 hours.
 - Checks the start of an MP4 before saving it. If the source stalls at the start or returns an error page, the bot tries the available backup when enabled. **Retry video** also works on regular posts identified as clips.
 - Recognises Reels shared as Instagram `/p/` links. A matching single video can be saved directly from the post data, skipping a second preview page.
-- If Telegram reports that it could not fetch the file URL, the Worker can upload the saved file directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
+- If Telegram reports that it could not fetch a file URL, the Worker can upload the saved file or photo album directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
 - **Open saved copy** shows a mobile player or photo gallery and the UTC expiry time. **Download** gives each file its own name. Browsers that support resuming can continue an interrupted download while the copy is available.
 - Includes supported Reddit media from full post links and short `redd.it` shares. The Worker can open common post IDs even when the shortener times out. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
@@ -92,7 +92,7 @@ The shared catalogue and current evidence are documented in [the provider review
 - `/music <url>` — Cloudflare: share a track or album through Songlink/Albumlink, also available as an inline choice; no music API calls.
 - `/appearance` — Cloudflare: `/appearance attribution off|on`, `/appearance preview compact|large`, or `/appearance reset`. Private chat sets your defaults; group commands override only your posts there.
 - `/refresh` — Cloudflare: reply to a fixed post to request another preview from its provider. A retired provider switches to the current default.
-- `/diagnose` — Cloudflare: inspect a link or replied-to message, showing cleanup, preview provider, skip reasons and cached health without consuming posting quotas. Query values are hidden.
+- `/diagnose` — Reply to the bot's post or the first photo of an album to check whether Telegram confirmed a video, photo or album. The report also explains link cleanup, provider choice and skipped posts. Query values are hidden.
 - `/clean` — reply to a message (or pass a URL) to strip tracking from its links without rewriting them (host-aware: removes platform share tokens like Twitter `?t=` too).
 - `/preview` — reply to a message (or pass a URL) to see what the link would become (rewritten link, platform/provider, and cleaned version) without reposting it publicly.
 - `/optout` — stop the bot from rewriting/reposting your own links in this chat (no admin needed). `/optin` resumes.
@@ -131,28 +131,35 @@ Type `@KkInstaFixBot <link>` in any chat to get a fixed link result without addi
 
 ## Supported platforms and provider keys
 
+The first entry is the default. The Worker cycles through these keys in order,
+skipping browser-only choices (🌐) and providers on cooldown. The Python bot
+keeps the original button order for compatibility. The key for Pixiv is `piviv`.
+
 | Platform | Provider keys |
 |---|---|
-| instagram | `embeds`, `uu`, `to`, `zz`, `vx`, `ins` |
-| twitter | `vx`, `fx`, `fixvx`, `fixupx`, `ez`, `xcancel` 🌐 |
-| tiktok | `tnk`, `vx`, `tik`, `tfx`, `ez`, `proxitok` 🌐 |
-| reddit | `vx`, `rx`, `rxy`, `ez`, `redlib`, `libredd` 🌐 |
-| facebook | `ez`, `bed` |
-| threads | `fix`, `vx` |
-| bluesky | `bskx`, `bsyy`, `bskye`, `xbsky`, `fx`, `vx`, `cbsky` |
-| pixiv | `ph`, `pp` |
+| youtube | `native`, `koutube` |
+| instagram | `embeds`, `fx`, `mbed`, `igfix`, `zz`, `uu`, `to`, `ins` |
+| twitter | `vx`, `fx`, `embeds`, `fixvx`, `fixupx`, `ez`, `twittpr`, `xcancel` 🌐 |
+| tiktok | `tnk`, `kk`, `fix`, `embeds`, `ez` |
+| reddit | `vx`, `embeds`, `ez`, `rx`, `rxy`, `redlib` 🌐 |
+| facebook | `bed`, `cot`, `embeds`, `mbed` |
+| threads | `fix`, `fz`, `embeds`, `vx` |
+| bluesky | `bskx`, `bskye`, `embeds`, `bsyy`, `xbsky`, `fx`, `vx`, `boobsky` |
+| piviv | `ph`, `pp` |
 | tumblr | `tp`, `txt` |
-| bilibili | `vx`, `fx` |
+| bilibili | `vx`, `fx`, `ez` |
 | snapchat | `ez` |
-| spotify | `fx`, `fix` |
+| spotify | `fx`, `embeds` |
 | twitch | `fx` |
 | ifunny | `ez` |
 | furaffinity | `xfa`, `fxr` |
 | deviantart | `fix`, `fx` |
 | dribbble | `tv` |
-| kick | `cl` (clkick.com) |
-| weibo | `ez` (weiboez.com) |
-| xiaohongshu | `xky` (xhslink.xky.us) |
+| kick | `cl` |
+| weibo | `ez` |
+| xiaohongshu | `xky` |
+| furtrack | `fix` |
+| pinterest | `ez` |
 
 ## Provider Reliability & Troubleshooting
 
@@ -165,33 +172,31 @@ Type `@KkInstaFixBot <link>` in any chat to get a fixed link result without addi
 
 The Cloudflare bot keeps the cleaned Instagram or Facebook link clickable. Use Retry or `/repair` on an existing preview, or `/setprovider` to choose a provider for new posts. [December provider checks](cloudflare/PROVIDER_REVIEW.md#instagram-and-facebook-provider-expansion)
 
-### Reliability Indicators
+### When the controls appear
 
-- **Privacy-Focused (🌐)**: `xcancel` (Twitter/X), `redlib` & `libredd` (Reddit), `proxitok` (TikTok)
-- **Regional Coverage**: Many services now include regional domains (e.g., `amazon.de`, `ebay.co.uk`) for better global performance
+A direct Telegram video, photo or album arrives without provider buttons.
+On ordinary link previews, **Retry** cycles through providers where alternatives
+exist. **Retry video** offers another attempt after an eligible video failure.
+The temporary **Preparing your preview…** notice appears after 2.5 seconds of
+media work and is removed on success. Reply to the post with `/diagnose` to
+check how the bot delivered it.
 
-### Common Issues & Solutions
-- **"Preview not showing"**: Try switching providers with `/setprovider <platform> <key>` or use the "🔁 Embed not working?" button
-- **"Link not rewriting"**: Ensure the platform isn't disabled with `/platform <name> on`
-- **"Rate limit errors"**: These protect against abuse; wait a moment or request higher limits from admins
-- **"Bot not responding"**: Check if the bot has been removed from the group or lost permissions
+- For a missing preview, reply with `/repair` to check up to three alternatives.
+- For a link that was skipped, check `/platform` and the group’s opt-outs.
+- For a rate limit warning, wait before posting more links.
 
-### Provider Selection Tips
-- For best Telegram previews: Use providers marked with 🌐 (no-account frontends) when available
-- For maximum reliability: Stick with the default providers unless experiencing issues
-- For privacy: Always prefer 🌐 marked providers when available
-- For regional content: Some providers offer better performance for specific geographic regions
+See [the latest public checks](cloudflare/PROVIDER_REVIEW.md#backup-providers--29-december-2026).
 
 Notes on the most recently added platforms:
 
 - **Kick** uses `clkick.com`, the community Kick→Discord/Telegram fixer (streams, clips, VODs).
 - **Weibo** uses EmbedEZ's `weiboez.com`, which is currently listed as "Coming Soon", so Weibo ships **disabled by default**. Enable it per chat with `/platform weibo on` once the host is live (and confirm with `/testall weibo`).
 - **Xiaohongshu (RED)** is matched on its `xhslink.com` share links and rewritten to the community Cloudflare Worker `xhslink.xky.us`. It fixes share links, not `xiaohongshu.com` pages directly, and depends on a volunteer-run instance — verify with `/testall xiaohongshu`.
-- **Pinterest** is not rewritten (no embed fixer exists for it); `pin.it` links are still expanded and tracking-stripped.
+- **Pinterest** uses `pinterestez.com` for previews. The bot expands `pin.it` links and removes tracking parameters.
 
 If any host is down, switch it with `/setprovider` or turn the platform off with `/platform <name> off`.
 
-🌐 = **no-account frontend**. When selected, the Telegram preview still loads from the best embed provider, but the clickable link goes to a privacy-friendly frontend where users can view posts without logging in (e.g. xcancel for Twitter, redlib for Reddit, ProxiTok for TikTok).
+🌐 marks a browser frontend. XCancel and Redlib change the link people open. The Worker keeps using the corresponding VX service for preview metadata when available.
 
 ## Short-link expansion
 

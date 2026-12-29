@@ -87,6 +87,8 @@ def has_usable_embed(body, content_type="text/html", require_video=False):
     ))
     if title in {"fxinstagram", "embed fixer", "embed fixes", "embedez"} and not video:
         return False
+    if re.fullmatch(r"couldn't load this post\s*\|\s*embedez", title):
+        return False
     if title in {"fix instagram embeds", "furtrack"} and description.startswith("post not found"):
         return False
     if title == "embeds.now" and description.startswith((
@@ -150,6 +152,7 @@ def expects_video(platform, url):
             re.match(r"^/(?:[^/]+/)?(?:reels?|videos)/[^/]+|^/share/[rv]/[^/]+", path, re.I)
             or re.fullmatch(r"/watch/?", path, re.I) and parse_qs(parsed.query).get("v")
         )
+        or platform == "reddit" and path == urlparse(bot.SAMPLE_URLS["reddit"]).path
         or platform == "tiktok" and re.match(r"^/@[^/]+/video/\d+(?:/|$)", path, re.I)
     )
 

@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.6] - 2026-12-29
+
+### Changed
+
+- Add Embeds.now previews for Reddit, TikTok, X, Bluesky, Spotify and Threads, plus FzThreads. Keep existing defaults and Python button indices.
+- Try FxInstagram first when retrying the default Instagram preview and Embeds.now first on Reddit. Prefer video-capable backups for TikTok and Bluesky.
+- Check public posts for Reddit and Threads. Reject thumbnail-only results on the Reddit test clip and recognise EmbedEZ error cards in the Python checker.
+
+## [2.5.5] - 2026-12-29
+
+### Fixed
+
+- Retry an Instagram or Reddit photo album as one upload when Telegram explicitly fails to fetch a photo URL. Preserve order, caption, topic and reply. Keep the original if Telegram leaves delivery uncertain.
+- Show confirmed videos, photos and album counts separately from saved link previews in `/diagnose`.
+
 ## [2.5.4] - 2026-12-29
 
 ### Fixed

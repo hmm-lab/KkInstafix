@@ -1,4 +1,5 @@
 import {hex} from './security.js';
+import {openSavedAlbum} from './saved-media.js';
 
 const TELEGRAM_URL_VIDEO_LIMIT=20_000_000;
 const TELEGRAM_URL_PHOTO_LIMIT=5_000_000;
@@ -6,32 +7,43 @@ export const TELEGRAM_PHOTO_LIMIT=10_000_000;
 const TELEGRAM_UPLOAD_TIMEOUT_MS=25000;
 const uploadExtensions={'video/mp4':'mp4','image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
 const urlFetchFailure=/failed to get http url content|wrong type of (?:the )?web page content|webpage_(?:curl_failed|media_empty)|wrong file identifier\/http url specified/i;
+const rejectedUrl=error=>error instanceof TelegramError&&error.code===400&&urlFetchFailure.test(error.message);
 const confirmedMessage=message=>Number.isSafeInteger(message?.message_id)&&message.message_id>0;
 
 export function telegramFileIds(messages) {
   return (Array.isArray(messages)?messages:[messages]).map(message=>message?.video?.file_id??message?.photo?.at(-1)?.file_id);
 }
 
-function mediaUpload(data,file,boundary,field) {
-  const type=file.httpMetadata.contentType;
+function mediaUpload(data,attachments,boundary) {
   const encoder=new TextEncoder();
   const fields=Object.entries(data).filter(([,value])=>value!==undefined).map(([name,value])=>
     `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${typeof value==='string'?value:JSON.stringify(value)}\r\n`);
-  const start=encoder.encode(fields.join('')+`--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${field}.${uploadExtensions[type]}"\r\nContent-Type: ${type}\r\n\r\n`);
-  const end=encoder.encode(`\r\n--${boundary}--\r\n`);
-  const reader=file.body.getReader();
-  const source=new ReadableStream({
-    start(controller){controller.enqueue(start);},
-    async pull(controller){
-      try {
-        const {done,value}=await reader.read();
-        if(!done){controller.enqueue(value);return;}
-        reader.releaseLock();controller.enqueue(end);controller.close();
-      } catch(error) {reader.releaseLock();controller.error(error);}
-    },
-    cancel(reason){return reader.cancel(reason);},
+  const parts=attachments.map(({field,file},index)=>{
+    const type=file.httpMetadata.contentType;
+    const prefix=index?'\r\n':fields.join('');
+    const header=encoder.encode(`${prefix}--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${field}.${uploadExtensions[type]}"\r\nContent-Type: ${type}\r\n\r\n`);
+    return {header,file};
   });
-  const {readable,writable}=new FixedLengthStream(start.byteLength+file.size+end.byteLength);
+  const end=encoder.encode(`\r\n--${boundary}--\r\n`);
+  const length=parts.reduce((total,part)=>total+part.header.byteLength+part.file.size,end.byteLength);
+  let index=0,reader;
+  const source=new ReadableStream({
+    async pull(controller){
+      if(reader) {
+        try {
+          const {done,value}=await reader.read();
+          if(!done){controller.enqueue(value);return;}
+        } catch(error) {reader.releaseLock();controller.error(error);return;}
+        reader.releaseLock();reader=null;
+      }
+      if(index===parts.length){controller.enqueue(end);controller.close();return;}
+      const part=parts[index++];
+      reader=part.file.body.getReader();
+      controller.enqueue(part.header);
+    },
+    cancel(reason){return reader?.cancel(reason);},
+  });
+  const {readable,writable}=new FixedLengthStream(length);
   return {source,readable,writable};
 }
 
@@ -95,9 +107,18 @@ export class Telegram {
     const deliver=async cached=>{
       if(saved.album) {
         const {caption,parse_mode,...albumData}=data;
-        return this.call('sendMediaGroup',{...albumData,media:saved.album.map((url,index)=>({
+        const media=saved.album.map((url,index)=>({
           type:'photo',media:cached?.[index]??url+'/file',...(index===0?{caption,parse_mode}:{}),
-        }))});
+        }));
+        try {return await this.call('sendMediaGroup',{...albumData,media});}
+        catch(error) {
+          if(cached||!rejectedUrl(error))throw error;
+        }
+        const files=await openSavedAlbum(saved,openFile,deadline);
+        if(!files)return null;
+        const attachments=files.map((file,index)=>({file,field:'photo'+index}));
+        const upload=media.map((item,i)=>({...item,media:'attach://'+attachments[i].field}));
+        return this.uploadMedia({...albumData,media:upload},attachments,'sendMediaGroup',deadline-Date.now());
       }
       if(cached)return this.call(method,input(cached[0]));
       if(!video&&saved.size>TELEGRAM_PHOTO_LIMIT)return null;
@@ -106,7 +127,7 @@ export class Telegram {
         catch(error) {
           // A failed URL download can be recovered from R2 without asking the
           // provider again. Never repeat ambiguous sends or unrelated errors.
-          if(!(error instanceof TelegramError)||error.code!==400||!urlFetchFailure.test(error.message))throw error;
+          if(!rejectedUrl(error))throw error;
         }
       }
       const file=await openFile(saved.key).catch(()=>null);
@@ -118,7 +139,7 @@ export class Telegram {
         await file.body.cancel().catch(()=>{});return null;
       }
       const upload=editMessageId?input('attach://'+field):{...data,supports_streaming:video||undefined};
-      return this.uploadMedia(upload,file,method,field,remaining);
+      return this.uploadMedia(upload,[{file,field}],method,remaining);
     };
     const send=async cached=>{
       const result=await deliver(cached);
@@ -151,18 +172,23 @@ export class Telegram {
       throw error;
     }
   }
-  async uploadMedia(data,file,method,field,timeout) {
+  async uploadMedia(data,attachments,method,timeout) {
     const boundary='kkinstafix-'+hex(crypto.getRandomValues(new Uint8Array(16)));
     const cancel=new AbortController();
-    const signal=AbortSignal.any([AbortSignal.timeout(timeout),cancel.signal]);
-    const {source,readable,writable}=mediaUpload(data,file,boundary,field);
     try {
+      if(timeout<=0)return null;
+      const signal=AbortSignal.any([AbortSignal.timeout(timeout),cancel.signal]);
+      const {source,readable,writable}=mediaUpload(data,attachments,boundary);
       const [sent]=await Promise.all([
         this.request(method,{headers:{'Content-Type':`multipart/form-data; boundary=${boundary}`},body:readable,signal}),
         source.pipeTo(writable,{signal}).catch(()=>{throw new TelegramError(0,'Telegram media upload was not confirmed');}),
       ]);
       return sent;
-    } finally {cancel.abort();}
+    } finally {
+      cancel.abort();
+      // A rejected request may leave later photos unopened.
+      await Promise.allSettled(attachments.filter(({file})=>!file.body.locked).map(({file})=>file.body.cancel()));
+    }
   }
   async deliver(chat,html,plain,options={}) {
     const {fallback_message,...deliveryOptions}=options;

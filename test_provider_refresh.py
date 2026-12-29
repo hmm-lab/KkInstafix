@@ -1,6 +1,7 @@
 """Provider catalogue consistency and semantic health checks."""
 import importlib.util
 from pathlib import Path
+from urllib.parse import urlparse
 import providers
 
 spec=importlib.util.spec_from_file_location('provider_checker',Path(__file__).parent/'tools/check_providers.py')
@@ -145,3 +146,35 @@ def test_tiktok_click_opens_the_proxy_with_a_separate_preview():
         with patch("bot.expand_short_url", AsyncMock(return_value=short)):
             result = asyncio.run(fix_url(short, 1, {"provider_fallback": 0}))
         assert result[0] == result[3] == "https://vm.tiktokez.com/code/"
+
+
+def test_december_backups_use_real_post_routes_and_keep_manual_choices():
+    from bot import apply_provider
+
+    for platform, key, host in [
+        ("reddit", "embeds", "r.embeds.now"),
+        ("twitter", "embeds", "x.embeds.now"),
+        ("threads", "fz", "fzthreads.com"),
+        ("threads", "embeds", "th.embeds.now"),
+        ("spotify", "embeds", "sp.embeds.now"),
+        ("tiktok", "embeds", "tt.embeds.now"),
+        ("bluesky", "embeds", "bs.embeds.now"),
+    ]:
+        raw = checker.bot.SAMPLE_URLS[platform]
+        assert apply_provider(raw + "?utm_source=secret", platform, key) == (
+            "https://" + host + urlparse(raw).path
+        )
+    # Existing Telegram keyboards in the Python bot encode indices.
+    assert list(providers.PROVIDERS["instagram"]["options"])[:3] == ["embeds", "uu", "to"]
+    assert list(providers.PROVIDERS["reddit"]["options"])[:3] == ["vx", "rx", "rxy"]
+    assert providers.PROVIDERS["reddit"]["noauth_embed"]["redlib"] == "vx"
+    assert providers.PROVIDERS["tiktok"]["browser_provider"] == "ez"
+
+
+def test_checker_rejects_embedez_error_cards_and_only_requires_video_on_known_reddit_sample():
+    error = ('<meta property="og:title" content="Couldn&#x27;t load this post | EmbedEZ">'
+             '<meta property="og:image" content="thumbnail.png">')
+    assert not checker.has_usable_embed(error)
+    for platform, _, _, url, _ in checker.build_check_urls("reddit"):
+        assert checker.expects_video(platform, url)
+    assert not checker.expects_video("reddit", "https://r.embeds.now/r/pics/comments/92dd8/")
