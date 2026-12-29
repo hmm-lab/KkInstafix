@@ -35,11 +35,13 @@ export function savedPage({head,headers,context,media,album,video,expires}) {
     `<meta property="og:image" content="${h(media)}">`;
   const files=[media,...album];
   const figures=files.map((url,index)=>{
+    const download=new URL(url);
+    download.searchParams.set('download','1');
     const src=h(url),label=video?'Video':files.length===1?'Photo':`Photo ${index+1} of ${files.length}`;
     const player=video?`<video controls playsinline preload="metadata" src="${src}"></video>`:
       `<img src="${src}" alt="${label}"${index?' loading="lazy"':''}>`;
     return `<figure>${player}<figcaption>${label}
-<a download href="${src}" aria-label="Download ${label.toLowerCase()}">
+<a download href="${h(download.href)}" aria-label="Download ${label.toLowerCase()}">
 <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M3 14v3h14v-3"/></svg>
 Download</a></figcaption></figure>`;
   });

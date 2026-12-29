@@ -406,7 +406,7 @@ async function signingKey(secret) {
   return crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
 }
 const message=(key,expires)=>new TextEncoder().encode(`kkinstafix-saved-media-v1:${key}:${expires}`);
-const notFound=()=>new Response('Saved media is unavailable.',{status:404,headers:{'Cache-Control':'no-store'}});
+const notFound=()=>new Response('This saved copy is unavailable. In Telegram, reply to the bot’s post with /repair or share the original link again.',{status:404,headers:{'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});
 
 function cacheSummary(listing) {
   const bytes=listing.objects.reduce((sum,file)=>sum+file.size,0);
@@ -519,6 +519,38 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
   }
 }
 
+// Let R2 clamp the requested end or suffix to the current object. This keeps
+// normal playback to one read even after the same post has been saved again.
+function byteRange(value) {
+  const match=value.match(/^bytes=(\d*)-(\d*)$/i);
+  if(!match)return null;
+  const [,first,last]=match;
+  if(!first) {
+    const suffix=Math.min(Number(last),MAX_VIDEO_BYTES);
+    return suffix>0?{suffix}:null;
+  }
+  const offset=Number(first);
+  if(offset>=MAX_VIDEO_BYTES)return null;
+  if(!last)return {offset};
+  const end=Math.min(Number(last),MAX_VIDEO_BYTES-1);
+  return end>=offset?{offset,length:end-offset+1}:null;
+}
+
+async function readRange(bucket,key,value) {
+  const range=byteRange(value);
+  if(range) {
+    try {return await bucket.get(key,{range});}
+    catch(error) {
+      // R2 throws 10039 for a start beyond the file. Other storage errors
+      // must not be presented as a bad client request.
+      if(!/\b10039\b/.test(String(error?.code??error?.message)))throw error;
+    }
+  }
+  // Only an invalid range needs a fresh size lookup. The caller checks the
+  // signed expiry against this metadata before returning a 416.
+  return bucket.head(key);
+}
+
 export async function serveSavedMedia(request,env) {
   if(!env.MEDIA_BUCKET||!env.CONFIG_KEY||!['GET','HEAD'].includes(request.method))return notFound();
   const url=new URL(request.url);
@@ -531,12 +563,25 @@ export async function serveSavedMedia(request,env) {
   try {
     const cryptoKey=await signingKey(env.CONFIG_KEY);
     if(!await crypto.subtle.verify('HMAC',cryptoKey,bytes,message(key,expires)))return notFound();
-    const range=request.headers.get('Range');
-    if(range&&!/^bytes=(?:\d+-\d*|-\d+)$/.test(range))return new Response(null,{status:416});
-    const head=request.method==='HEAD'||!file;
-    const object=head?await env.MEDIA_BUCKET.head(key):await env.MEDIA_BUCKET.get(key,range?{range:request.headers}:undefined);
+    const bucket=env.MEDIA_BUCKET,head=request.method==='HEAD'||!file;
+    const range=head?null:request.headers.get('Range');
+    const ifRange=request.headers.get('If-Range');
+    let object,partial;
+    if(range!==null) {
+      object=await readRange(bucket,key,range);
+      // If the file changed, restart instead of joining bytes from two copies.
+      if(ifRange!==null&&object?.customMetadata?.expires===expires&&ifRange!==object.httpEtag) {
+        await object.body?.cancel();
+        object=await bucket.get(key);
+      } else partial=object?.range;
+    } else object=head?await bucket.head(key):await bucket.get(key);
     const type=object?.httpMetadata?.contentType;
-    if(object?.customMetadata?.expires!==expires||!MEDIA_TYPES.has(type))return notFound();
+    if(object?.customMetadata?.expires!==expires||!MEDIA_TYPES.has(type)) {
+      await object?.body?.cancel();
+      return notFound();
+    }
+    if(!head&&!object.body)return new Response(null,{status:416,headers:{
+      'Cache-Control':'no-store','Referrer-Policy':'no-referrer','Content-Range':`bytes */${object.size}`}});
     const headers={'Cache-Control':`public, max-age=${Math.min(300,seconds)}`,'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     if(!file) {
       const media=new URL(url.pathname+'/file',env.WEBHOOK_URL).href;
@@ -545,8 +590,12 @@ export async function serveSavedMedia(request,env) {
       return savedPage({head:request.method==='HEAD',headers,media,album,video:type==='video/mp4',expires,
         context:decodeContext(object.customMetadata.context)});
     }
-    const partial=!head&&range&&object.range;
+    headers.ETag=object.httpEtag;
     if(partial)headers['Content-Range']=`bytes ${partial.offset}-${partial.offset+partial.length-1}/${object.size}`;
+    if(url.searchParams.get('download')==='1') {
+      const extension=type==='video/mp4'?'mp4':type==='image/jpeg'?'jpg':type.slice(type.indexOf('/')+1);
+      headers['Content-Disposition']=`attachment; filename="KkInstafix-${key.slice(-16)}.${extension}"`;
+    }
     return new Response(head?null:object.body,{status:partial?206:200,headers:{...headers,'Content-Type':type,'Accept-Ranges':'bytes','Content-Length':String(partial?partial.length:object.size)}});
   } catch {return notFound();}
 }

@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.0
+- Release: 2.5.1
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -155,6 +155,20 @@ The saved page fits phone screens, shows the expiry time in UTC and offers
 a download for each file. It reuses the same signed URLs, loads later album
 images lazily and runs without scripts, external fonts or third-party assets.
 Files downloaded to a device remain there after the link expires.
+
+The player and Telegram use the inline `/file` URL. Download buttons add
+`?download=1` to suggest a separate filename and the correct extension for
+each attachment. Both routes verify the same signature and expiry. A single
+byte range can resume a download or seek within a video in one R2 read.
+The file ETag comes from R2. A mismatched `If-Range` restarts the download
+with the full file. An out-of-bounds range can require a metadata lookup
+before returning 416 with the file size. A stale validator combined with an
+out-of-bounds range can cost up to three reads. Missing and expired copies
+return 404 without a size. These routes make no D1 or provider calls.
+
+For a rollback of 2.5.1, restore the preceding Worker version (2.5.0,
+build `ccd0b85`) and verify its build and saved-media binding at `/health`.
+There is no data migration. Existing signed links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
 saved file expires. A definitive rejection of a cached ID permits a fresh
