@@ -271,6 +271,70 @@ test('transport timeout is not blindly retried by fallback chain',async()=>{
   let count=0;const tg=new Telegram(token,async()=>{count++;throw new Error('timeout');});
   await assert.rejects(()=>tg.deliver(-1,'html','plain'),e=>e instanceof TelegramError&&e.code===0);assert.equal(count,1);
 });
+test('saved URL deliveries share the full media deadline, including edits and album recovery',async t=>{
+  let clock=1000;
+  t.mock.method(Date,'now',()=>clock);
+  const tg=new Telegram('test');
+  const sent=[];
+  const video={type:'video/mp4',size:12_600_000,url:'https://bot.example/saved/a'};
+  const photo={...video,type:'image/jpeg',size:1234};
+  const album={...photo,album:[photo.url,'https://bot.example/saved/b']};
+  tg.call=async(method,body,timeout)=>{
+    sent.push([method,timeout]);
+    return method==='sendMediaGroup'?[{message_id:1},{message_id:2}]:{message_id:1};
+  };
+  for(const saved of [video,photo,album])await tg.sendSavedMedia(-1,saved,'caption',{});
+  await tg.sendSavedMedia(-1,video,'caption',{},undefined,null,1);
+  assert.deepEqual(sent,[['sendVideo',25000],['sendPhoto',25000],['sendMediaGroup',25000],['editMessageMedia',25000]]);
+  for(const saved of [video,album]) {
+    const times=[];
+    tg.call=async(method,body,timeout)=>{
+      times.push(timeout);
+      if(times.length===1){clock+=6000;throw new TelegramError(400,'Invalid file id');}
+      return saved.album?[{message_id:1},{message_id:2}]:{message_id:1};
+    };
+    await tg.sendSavedMedia(-1,saved,'caption',{},undefined,saved.album?['a','b']:['a']);
+    assert.deepEqual(times,[25000,19000]);
+  }
+});
+test('expired media deadline after a rejected cached ID does not start another transfer',async t=>{
+  let clock=5000,attempts=0;
+  t.mock.method(Date,'now',()=>clock);
+  const tg=new Telegram('test');
+  tg.call=async()=>{attempts++;clock+=25001;throw new TelegramError(400,'Invalid file id');};
+  const saved={type:'video/mp4',size:1024,url:'https://bot.example/saved/a'};
+  const result=await tg.sendSavedMedia(-1,saved,'',{},undefined,['stale']);
+  assert.equal(result.messages,null);
+  assert.equal(attempts,1);
+});
+test('media timeout and connection error remain distinct and neither triggers a resend',async t=>{
+  const timeouts=[];
+  let expired=true;
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    timeouts.push(ms);
+    return expired?AbortSignal.abort(new DOMException('Timed out','TimeoutError')):new AbortController().signal;
+  });
+  const tg=new Telegram('test',async()=>{throw Error('Offline');});
+  const saved={type:'video/mp4',size:1024,url:'https://bot.example/saved/a'};
+  for(expired of [true,false]) {
+    await assert.rejects(tg.sendSavedMedia(-1,saved,'',{}),
+      e=>e instanceof TelegramError&&e.code===0&&e.timedOut===expired);
+  }
+  await assert.rejects(tg.send(-1,'text'),e=>e.code===0);
+  assert.equal(timeouts.length,3);
+  assert.ok(timeouts.slice(0,2).every(ms=>ms>24000&&ms<=25000));
+  assert.equal(timeouts[2],10000);
+});
+test('a progress edit omits an expired copy and never sends a second message',async t=>{
+  const calls=[];
+  t.mock.method(globalThis,'setTimeout',fn=>{fn();return undefined;});
+  const tg=new Telegram('test');
+  tg.call=async(method,body)=>{calls.push({method,body});return {message_id:12};};
+  const finish=tg.previewProgress(-1,123,34);
+  await finish(false,{url:'https://bot.example/old',expires:1});
+  assert.deepEqual(calls.map(c=>c.method),['sendMessage','editMessageText']);
+  assert.equal(calls[1].body.reply_markup,undefined);
+});
 test('partial or repeated album receipts and malformed send confirmations stop without retrying',async()=>{
   const saved={type:'image/jpeg',album:['https://example.org/a','https://example.org/b']};
   for(const result of [[{message_id:1}],[{message_id:1},{message_id:1}],[{message_id:1},{}]]){

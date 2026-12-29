@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.7] - 2026-12-29
+
+### Fixed
+
+- Allow Telegram up to 25 seconds total to confirm saved videos, photos, albums and media edits. All attempts share that deadline.
+- Keep the original link when a media delivery is uncertain. Offer the unexpired saved copy on the existing progress reply without sending a duplicate.
+- Record media timeouts separately from other unconfirmed sends in the existing delivery record.
+
 ## [2.5.6] - 2026-12-29
 
 ### Changed

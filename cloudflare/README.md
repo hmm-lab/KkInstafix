@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.6
+- Release: 2.5.7
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -124,7 +124,12 @@ previews using the existing delivery record. It cannot verify client playback.
 If preparing or sending an eligible preview takes more than 2.5 seconds, the bot
 posts a quiet progress reply in the same chat topic. The timer includes resolution
 of common single Instagram, Reddit and TikTok short links. The bot removes the
-reply after delivery or updates it if Telegram never confirms delivery.
+reply after delivery. If Telegram leaves a media send unconfirmed, the bot
+keeps the original and edits that same notice to offer **Open saved copy**
+while the file is valid. No second attachment or extra notice is sent.
+The existing delivery record distinguishes `media_timeout` from other
+`media_unconfirmed` outcomes. Both end processing on webhook replay.
+These labels use the same retention and contain no message content.
 
 For Instagram `/p/` links, mBedFX can return a Reel with the same shortcode.
 The Worker checks the post's sensitive-content flags before fetching media.
@@ -154,9 +159,11 @@ Videos above 20 MB and single photos over 5 MB through 10 MB stream from R2
 as multipart uploads. Larger photos use a link preview. The 5 MB per-photo
 limit for albums stays in place. Single attachments below the
 [Telegram URL limits](https://core.telegram.org/bots/api#sending-files)
-try a URL first. If Telegram explicitly rejects the URL download, the Worker
-can read the same file from R2 and upload it once within the 25-second delivery
-window. This costs one extra R2 read for a single file or up to four for an
+try a URL first. Telegram can take longer than the ordinary 10-second API
+timeout to fetch the file. A cached ID, URL delivery and any multipart upload
+now share a single 25-second window. If Telegram explicitly rejects the URL
+download, the Worker can use the remaining time to upload from R2 once.
+This costs one extra R2 read for a single file or up to four for an
 album, plus one Telegram request. The provider is not contacted again.
 For an album the Worker checks the original file list, order, expiry,
 image types and size limits before streaming the photos in one
@@ -195,9 +202,10 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-To roll back the combined album and provider updates, restore Worker 2.5.4
-(build `0946e1d`) and verify its build and saved-media binding at `/health`.
-There is no data migration. Existing signed links remain valid until expiry.
+To roll back the confirmation change, restore Worker 2.5.6 (build `e6baa5f`)
+and verify its build and saved-media binding at `/health`. No migration is
+required. That version treats both new delivery labels as finished updates.
+Existing saved links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
 saved file expires. A definitive rejection of a cached ID permits a fresh

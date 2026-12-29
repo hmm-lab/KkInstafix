@@ -114,7 +114,7 @@ async function rewrite(msg,update,store,tg,ctx) {
   }
   const reservations=[];
   let sent=false;
-  let finishProgress;
+  let finishProgress,unconfirmedCopy;
   let rateClaimed=false;
   let preparing=false;
   const startProgress=()=>tg.previewProgress(chat,msg.message_thread_id,msg.message_id);
@@ -180,8 +180,16 @@ async function rewrite(msg,update,store,tg,ctx) {
         selected.mediaStatus='photo_size';
       } else if(captionLength<=1024) {
         const ids=await store.telegramMediaIds(saved.key,saved.expires).catch(()=>null);
-        attachment=await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,captionLength),delivery,
-          key=>ctx.media.bucket.get(key),ids);
+        try {
+          attachment=await tg.sendSavedMedia(chat,saved,savedMediaCaption(saved,html,captionLength),delivery,
+            key=>ctx.media.bucket.get(key),ids);
+        } catch(error) {
+          if(error instanceof TelegramError&&error.code===0) {
+            unconfirmedCopy=saved;
+            ctx.mediaFailure=error.timedOut?'media_timeout':'media_unconfirmed';
+          }
+          throw error;
+        }
         if(ids&&!attachment.reused)await store.forgetTelegramMedia(saved.key,saved.expires).catch(()=>{});
         if(!attachment.messages)selected.mediaStatus='telegram';
       } else selected.mediaStatus='caption';
@@ -219,7 +227,7 @@ async function rewrite(msg,update,store,tg,ctx) {
       } catch {/* Recovery stays available under the last known chat policy. */}
     }
   } finally {
-    await finishProgress?.(sent||!preparing);
+    await finishProgress?.(sent||!preparing,unconfirmedCopy);
     if(!sent&&rateClaimed) {
       if(reservations.length)await store.db.batch(reservations.map(r=>store.stmt(
         "DELETE FROM recent_events WHERE kind='fix' AND chat_id=? AND event_key=? AND ts=?",chat,r.eventKey,stamp)));
@@ -301,7 +309,7 @@ const worker = {
       if(ctx.sent||[0,400,403].includes(code)) {
         // A transport timeout has an ambiguous outcome: leave the original and
         // acknowledge to avoid duplicate sends. Users can retry with a new post.
-        await store.finishUpdate(update.update_id,ctx.sent?'delivered':'rejected',now());
+        await store.finishUpdate(update.update_id,ctx.sent?'delivered':(ctx.mediaFailure??'rejected'),now());
         return json({ok:true});
       }
       await store.stmt('DELETE FROM deliveries WHERE update_id=?',update.update_id).run();
