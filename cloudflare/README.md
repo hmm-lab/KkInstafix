@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.7
+- Release: 2.5.8
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -138,6 +138,15 @@ Worker skips the HTML card and checks the MP4 directly. A Reel or single
 video with no usable address still requires a video on the card or backup.
 The original link and saved file keys stay unchanged.
 
+If mBedFX and Embeds.now cannot supply a known Instagram video, the Worker
+can try FxInstagram. The card must point to the matching shortcode at
+`https://fxinstagram.com/video/<shortcode>.mp4`. The Worker rejects redirects
+and URLs with credentials, extra parameters or a different host. It checks the
+file type, MP4 header and size before saving. Photos and unidentified posts
+skip this step. A chat can disable the extra attempt with provider fallback.
+The Worker also skips this source during its cooldown or when fewer than 14
+outbound requests remain. The card and file use at most two of those requests.
+
 Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
 links with a specific carousel index preserve that selection through the normal
@@ -175,8 +184,8 @@ Saved URLs for earlier objects retain their original expiration. The bot
 allows a burst of three acquisition attempts across all chats, replenishes one
 attempt per minute, and serializes new saves to preserve the limit of 119 files
 and about 5 GB of stored media. A single
-acquisition may try two sources within 26 seconds for Instagram, Facebook and
-TikTok videos. When a backup is enabled, the first source gets up to
+acquisition has 26 seconds to try up to three sources for Instagram videos
+or two for Facebook and TikTok videos. When a backup is enabled, the first source gets up to
 14 seconds (9 for Reddit) to supply headers and the first 16 KiB of video,
 or the whole file if smaller. The Worker checks the first MP4 box type and
 size before opening an R2 write. It streams those bytes and the remainder
@@ -201,6 +210,10 @@ with the full file. An out-of-bounds range can require a metadata lookup
 before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
+
+To roll back Instagram recovery, restore Worker 2.5.7 (build `9833a94`) and
+verify the build and saved-media binding at `/health`. Existing saved copies
+remain usable and no database changes are needed.
 
 To roll back the confirmation change, restore Worker 2.5.6 (build `e6baa5f`)
 and verify its build and saved-media binding at `/health`. No migration is

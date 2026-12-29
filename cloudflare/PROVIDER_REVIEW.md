@@ -450,3 +450,23 @@ The native download sources, the three-candidate repair limit and the hourly
 batch of two checks stay the same. The scheduled Reddit check requires video
 on one known clip. It remains observation-only, so a bad result cannot disable
 a provider for ordinary posts. Threads now checks a post instead of a profile.
+
+## Instagram video recovery, 29 December 2026
+
+An Embeds.now check from the Worker returned HTTP 403 while FxInstagram
+returned video metadata. This observation alone does not establish a lasting
+outage. Keep the preview order and the first two download sources unchanged.
+
+With the two usual download sources unavailable in a local simulation,
+the bundled Worker recovered two public Reels and three video posts from
+FxInstagram. For the latter three the simulated mBedFX response identified
+a Reel without supplying its media. Each FxInstagram card linked to
+`https://fxinstagram.com/video/<shortcode>.mp4`. The five real files were
+4.8 to 22.0 MB. ffprobe found 720 × 1280 video and an audio stream in each
+saved copy. The separate photo and carousel controls offered no video.
+Telegram responses and storage were simulated.
+
+The Worker only tries this route for known videos, with fallback enabled,
+when the provider is off cooldown and enough requests remain for delivery.
+It uses at most two extra requests inside the original deadline. No new
+scheduled probes, database tables or bucket permissions are required.

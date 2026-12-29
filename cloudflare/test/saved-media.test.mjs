@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Miniflare} from 'miniflare';
+import {InvocationBudget} from '../src/budget.js';
+import {JsonCache} from '../src/cache.js';
 import {preferSavedMedia,savedMediaCaption,serveSavedMedia} from '../src/saved-media.js';
 
 const secret='webhook-test-secret',origin='https://bot.example';
@@ -293,12 +295,12 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   assert.equal(thumbnail.link_preview_options.url,'https://ig.embeds.now/reel/Thumbnail/');
   assert.match(thumbnail.text,/only returned a thumbnail/);
   assert.equal(thumbnail.reply_markup.inline_keyboard[0][0].text,'Retry video');
-  assert.equal(downloads.length,2);
+  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','ig.embeds.now','fxinstagram.com']);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/redirect.mp4'):
     new Response(null,{status:302,headers:{Location:'https://unapproved.example/test.mp4'}});
   await post('https://instagram.com/reel/Redirect/',-461);
-  assert.equal(downloads.length,3);
+  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','mbedfx.app','ig.embeds.now','fxinstagram.com']);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/oversized.mp4'):
     file(video,'video/mp4',40*1024*1024+1);
@@ -540,7 +542,7 @@ test('a mislabeled video cannot be cached or delivered, including with fallback 
         return file(bad,'video/mp4');
       };
       const sent=await post('https://instagram.com/reel/'+id+'/',chat);
-      assert.equal(downloads.length,chat===-737?2:4);
+      assert.equal(downloads.length,chat===-737?2:5);
       assert.ok(!methods.some(call=>['sendPhoto','sendVideo'].includes(call.method)));
       assert.match(sent.text,/incomplete|unreadable/);
       assert.ok(sent.reply_markup.inline_keyboard.flat().some(button=>button.text==='Retry video'));
@@ -793,6 +795,110 @@ test('bounded fallback delivers real video after a thumbnail on Instagram or Fac
     assert.equal(downloads.at(-1),'https://embeds.now'+media);
   }
   mediaResponse=undefined;
+});
+
+test('Instagram recovers a Reel or a video shared as a post when both usual sources fail',async()=>{
+  try {
+    for(const [index,route] of ['reel','p'].entries()){
+      await resetBurst();
+      downloads.length=0;
+      const code='LastClip'+index,source='https://instagram.com/'+route+'/'+code+'/';
+      const clip='https://fxinstagram.com/video/'+code+'.mp4';
+      mediaResponse=u=>{
+        if(u.pathname==='/_api/v1')return Response.json({post:{
+          platform:'ig',canonical:'https://www.instagram.com/reel/'+code+'/',media:[]}});
+        if(u.hostname==='mbedfx.app')return card('og:image','https://mbedfx.app/_media/poster.jpg');
+        if(u.hostname==='ig.embeds.now')return new Response(null,{status:403});
+        if(u.href===clip)return file(video,'video/mp4');
+        return card('og:video',clip);
+      };
+      const sent=await post('Watch this '+source+'?igsh=private',-820-index);
+      assert.deepEqual(downloads.slice(-3),[source.replace('instagram.com','ig.embeds.now'),
+        source.replace('instagram.com','fxinstagram.com'),clip]);
+      assert.equal(downloads.length,route==='reel'?4:5);
+      assert.ok(sent.supports_streaming);
+      assert.match(sent.caption,/Example post/);
+      assert.ok(sent.caption.includes(source)&&!sent.caption.includes('private'));
+      assert.deepEqual(new Uint8Array(await (await request(new URL(sent.video).pathname)).arrayBuffer()),video);
+      assert.equal(methods.filter(m=>m.method==='sendVideo').length,1);
+      downloads.length=0;
+      assert.equal((await post(source,-825-index)).video,sent.video);
+      assert.deepEqual(downloads,[]);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Instagram recovery refuses mismatched clips, arbitrary hosts, redirects and poster bytes',async()=>{
+  try {
+    for(const [index,variant] of ['wrong','query','host','credentials','other-provider','redirect','poster','oversize'].entries()){
+      await resetBurst();
+      downloads.length=0;
+      const code='RejectedClip'+index;
+      const clip='https://fxinstagram.com/video/'+code+'.mp4';
+      const supplied=({wrong:clip.replace(code,'Wrong'),query:clip+'?token=no',host:clip.replace('.com','.com.example'),
+        credentials:clip.replace('https://','https://name@'),'other-provider':'https://mbedfx.app/_media/wrong.mp4'})[variant]??clip;
+      mediaResponse=u=>{
+        if(u.href===clip) {
+          if(variant==='redirect')return new Response(null,{status:302,headers:{Location:'https://example.org/video.mp4'}});
+          return variant==='poster'?file(image,'video/mp4'):file(video,'video/mp4',40*1024*1024+1);
+        }
+        if(u.hostname==='fxinstagram.com')return card('og:video',supplied);
+        return new Response(null,{status:503});
+      };
+      const sent=await post('https://instagram.com/reel/'+code+'/',-830-index);
+      assert.equal(downloads.length,supplied===clip?4:3,variant);
+      assert.equal(new URL(downloads[2]).hostname,'fxinstagram.com');
+      if(supplied===clip)assert.equal(downloads[3],clip);
+      assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+      assert.ok(!methods.some(m=>m.method==='sendVideo'||m.method==='sendPhoto'));
+      assert.equal(await (await mf.getR2Bucket('MEDIA_BUCKET')).head('daily/'+digest('ig:/reel/'+code)),null);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Instagram recovery stays off for an unknown post, disabled fallback and a provider on cooldown',async()=>{
+  const cache=(await mf.getCaches()).default;
+  const key=(await new JsonCache(cache).key('health','all')).url;
+  await cache.delete(key);
+  const stamp=Math.floor(Date.now()/1000);
+  await db.prepare("INSERT OR REPLACE INTO provider_health VALUES('instagram','fx',3,?,?,0,500,'confirmed_sample_failure')").bind(stamp+3600,stamp).run();
+  await db.prepare('INSERT INTO chat_settings(chat_id,provider_fallback) VALUES(-841,0)').run();
+  mediaResponse=()=>new Response(null,{status:403});
+  try {
+    for(const [route,chat,count] of [['p/NoVideo',-840,3],['reel/Off',-841,1],['reel/Cooldown',-842,2]]){
+      await resetBurst();
+      downloads.length=0;
+      await post('https://instagram.com/'+route+'/',chat);
+      assert.equal(downloads.length,count,route);
+      assert.ok(!downloads.some(u=>new URL(u).hostname==='fxinstagram.com'));
+    }
+  } finally {
+    mediaResponse=undefined;
+    await db.prepare("DELETE FROM provider_health WHERE platform='instagram' AND provider='fx'").run();
+    await cache.delete(key);
+    await resetBurst();
+  }
+});
+
+test('Instagram recovery reserves delivery requests and checks provider health on retry',async()=>{
+  const stamp=Math.floor(Date.now()/1000);
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  for(const [remaining,cooldown,attempt] of [[13,0,false],[14,3600,false],[14,-1,true]]) {
+    const seen=[],budget=new InvocationBudget();
+    budget.fetches=budget.limits.fetches-remaining-2;
+    const net=budget.network(async url=>{
+      seen.push(new URL(url).hostname);
+      return new Response(null,{status:403});
+    });
+    let reads=0;
+    const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{},
+      health:async()=>{reads++;return {instagram:{fx:{cooldown_until:stamp+cooldown,checked_at:stamp}}};}};
+    const link={platform:'instagram',url:'https://instagram.com/reel/Guard/'};
+    assert.equal(await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true}),false);
+    assert.equal(link.mediaStatus,'source');
+    assert.equal(reads,remaining<14?0:1);
+    assert.deepEqual(seen,['mbedfx.app','ig.embeds.now',...(attempt?['fxinstagram.com']:[])]);
+  }
 });
 
 test('diagnose and video retry explain the real failed acquisition',async()=>{

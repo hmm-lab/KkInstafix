@@ -1,4 +1,4 @@
-import {expectsVideo,isTikTokVideoHost,openGraph,prefix,usableMetadata} from './health.js';
+import {expectsVideo,isTikTokVideoHost,openGraph,prefix,quarantined,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
 import {savedPage} from './saved-page.js';
 import {hash,hex,readBounded} from './security.js';
@@ -19,7 +19,7 @@ const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
 const MEDIA_TYPES=new Set(['image/jpeg','image/png','image/webp','video/mp4']);
-const sources={instagram:['mbed','embeds'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx','ez'],tiktok:['tnk','kk']};
+const sources={instagram:['mbed','embeds','fx'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx','ez'],tiktok:['tnk','kk']};
 const mediaPaths={
   'mbedfx.app':/^\/_media\//,
   'facecot.com':/^\/media\//,
@@ -407,6 +407,15 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   // transfer so another provider or a manual retry cannot substitute a poster.
   if(video)evidence.video=true;
   const context=mediaContext(values);
+  if(platform==='instagram'&&provider==='fx') {
+    // Only this provider may supply its own exact, unmodified MP4 for this post.
+    // Never follow a redirect or make the host available to other sources.
+    const shortcode=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+    const clip='https://fxinstagram.com/video/'+shortcode+'.mp4';
+    if(video!==clip)return {status:'source'};
+    const file=await checkedFile(await get(clip),true,signal);
+    return file.response?{files:[file],context}:file;
+  }
   if(!video&&gallery.length>1) {
     const files=await imageFiles(gallery,target,get,signal,slots);
     return files.length?{files,context}:{status:'source'};
@@ -424,12 +433,16 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   return file.response?{files:[file],context}:file;
 }
 
-async function acquire(source,platform,net,slots,fallback,evidence) {
+async function acquire(source,platform,net,slots,fallback,evidence,allowInstagramRecovery) {
   const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
   const providers=fallback?sources[platform]:sources[platform].slice(0,1);
   let status='source';
   for(const provider of providers) {
-    // Leave time for the second provider without extending the original deadline.
+    if(platform==='instagram'&&provider==='fx') {
+      if(status==='size'||!(evidence.video||expectsVideo(platform,source)))break;
+      if(!await allowInstagramRecovery().catch(()=>false)||deadline.aborted)break;
+    }
+    // Leave time for backups without extending the original deadline.
     const first=providers.length>1&&provider===providers[0];
     const early=new AbortController();
     const firstTimeout=platform==='reddit'?REDDIT_FIRST_SOURCE_TIMEOUT_MS:14000;
@@ -534,7 +547,7 @@ async function signedUrl(media,key,expires,cryptoKey) {
   return new URL('/saved/'+key+'/'+expires+'/'+signature,media.origin).href;
 }
 
-export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=true,onDownload}={}) {
+export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=true,onDownload,health}={}) {
   if(!link)return false;
   delete link.savedMedia;
   if(save) {
@@ -567,7 +580,15 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
         const slots=MAX_FILES-listing.objects.length+(expired?1:0);
         await onDownload?.();
         const evidence={video:!!link.videoExpected};
-        const media=await acquire(source,link.platform,net,slots,fallback,evidence);
+        const allowInstagramRecovery=async()=>{
+          // Reserve two fetches for the card and file, plus twelve for Telegram
+          // delivery, recovery and cleanup on a busy multi-link update.
+          const budget=ctx.budget;
+          if(budget&&budget.limits.fetches-budget.fetches<14)return false;
+          const current=health??await store.health();
+          return !quarantined(current.instagram?.fx);
+        };
+        const media=await acquire(source,link.platform,net,slots,fallback,evidence,allowInstagramRecovery);
         if(evidence.video)link.videoExpected=true;
         if(!media.files)return unavailable(media.status);
         const expires=now+RETENTION;
