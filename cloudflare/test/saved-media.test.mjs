@@ -366,16 +366,24 @@ test('slow delivery posts a quiet progress reply and removes it after the video 
 });
 
 test('a slow unconfirmed delivery updates the progress reply and preserves the original',async()=>{
-  nativeDelay=2900;nativeError=503;
+  await resetBurst();
+  nativeDelay=2900;nativeError=503;mediaResponse=reelResponse;
   try {
-    const sent=await post('https://instagram.com/reel/StoredVideo/',-469);
+    const sent=await post('https://instagram.com/reel/UnconfirmedCopy/',-469);
     assert.equal(sent,undefined);
     const notice=methods.find(entry=>entry.body.text===progressText);
     const edit=methods.find(entry=>entry.method==='editMessageText');
     assert.equal(edit.body.message_id,notice.result.message_id);
     assert.match(edit.body.text,/original link was kept/);
+    const copy=edit.body.reply_markup.inline_keyboard[0][0];
+    assert.equal(copy.text,'Open saved copy');
+    assert.equal(copy.url+'/file',methods.find(entry=>entry.method==='sendVideo').body.video);
+    assert.equal((await request(new URL(copy.url).pathname)).status,200);
+    assert.deepEqual(methods.map(entry=>entry.method),['sendVideo','sendMessage','editMessageText']);
+    const receipt=await db.prepare('SELECT state FROM deliveries WHERE update_id=?').bind(id).first();
+    assert.equal(receipt.state,'media_unconfirmed');
     assert.ok(!methods.some(entry=>entry.method==='deleteMessage'));
-  } finally {nativeDelay=0;nativeError=undefined;}
+  } finally {nativeDelay=0;nativeError=undefined;mediaResponse=undefined;await resetBurst();}
 });
 
 test('Reddit photos keep the title and description in Telegram and on the saved page',async()=>{

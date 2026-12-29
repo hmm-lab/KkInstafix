@@ -6,7 +6,7 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Cloudflare release: **2.5.6** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.7** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
@@ -178,7 +178,9 @@ A direct Telegram video, photo or album arrives without provider buttons.
 On ordinary link previews, **Retry** cycles through providers where alternatives
 exist. **Retry video** offers another attempt after an eligible video failure.
 The temporary **Preparing your preview…** notice appears after 2.5 seconds of
-media work and is removed on success. Reply to the post with `/diagnose` to
+media work and is removed on success. If Telegram never confirms delivery,
+the bot keeps your link and adds **Open saved copy** to that notice when a
+saved file is still available. Reply to a delivered post with `/diagnose` to
 check how the bot delivered it.
 
 - For a missing preview, reply with `/repair` to check up to three alternatives.

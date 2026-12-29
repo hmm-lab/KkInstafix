@@ -50,6 +50,11 @@ function mediaUpload(data,attachments,boundary) {
 export class TelegramError extends Error {
   constructor(code,description,retryAfter) {super(description);this.code=code;this.retryAfter=retryAfter;}
 }
+function unconfirmedRequest(signal,message) {
+  const error=new TelegramError(0,message);
+  error.timedOut=signal.aborted&&signal.reason?.name==='TimeoutError';
+  return error;
+}
 export class Telegram {
   constructor(token,net=(input,init)=>fetch(input,init)) {this.token=token;this.net=net;}
   async call(method,data={},timeout=10000) {
@@ -59,9 +64,9 @@ export class Telegram {
     let response;
     try {response=await this.net(`https://api.telegram.org/bot${this.token}/${method}`,{
       method:'POST',headers,body:payload,signal,
-    });} catch {throw new TelegramError(0,'Telegram network request did not complete');}
+    });} catch {throw unconfirmedRequest(signal,'Telegram network request did not complete');}
     let body;
-    try {body=await response.json();} catch {throw new TelegramError(0,'Invalid Telegram API response');}
+    try {body=await response.json();} catch {throw unconfirmedRequest(signal,'Invalid Telegram API response');}
     // A proxy error page or a mismatched status is not a confirmed rejection.
     if(body?.ok===false&&Number.isInteger(body.error_code)&&body.error_code>=400&&
         (response.ok||response.status===body.error_code)) {
@@ -80,14 +85,20 @@ export class Telegram {
       notice=this.call('sendMessage',{chat_id:chat,text:'⏳ Preparing your preview…',disable_notification:true,
         message_thread_id:thread,reply_parameters:{message_id:source,allow_sending_without_reply:true}},3000).catch(()=>null);
     },2500);
-    return async delivered=>{
+    return async (delivered,unconfirmedCopy)=>{
       clearTimeout(timer);
       const message=await notice;
       if(!message?.message_id)return;
       const target={chat_id:chat,message_id:message.message_id};
       try {
         if(delivered)await this.call('deleteMessage',target,3000);
-        else await this.call('editMessageText',{...target,text:'Telegram didn’t confirm the preview. Your original link was kept.'},3000);
+        else {
+          // Only edit the existing notice. An unconfirmed attachment may still arrive.
+          const copy=unconfirmedCopy?.expires*1000>Date.now()?unconfirmedCopy.url:null;
+          await this.call('editMessageText',{...target,
+            text:'Telegram didn’t confirm the preview. Your original link was kept.',
+            reply_markup:copy?{inline_keyboard:[[{text:'Open saved copy',url:copy}]]}:undefined},3000);
+        }
       } catch {
         // The optional notice must never interfere with the repost or its recovery.
       }
@@ -96,6 +107,12 @@ export class Telegram {
   async sendSavedMedia(chat,saved,caption,options,openFile,ids=null,editMessageId=null) {
     const video=saved.type==='video/mp4';
     const deadline=Date.now()+TELEGRAM_UPLOAD_TIMEOUT_MS;
+    // Telegram may still be fetching the file at the ordinary API timeout.
+    // Cached IDs, URL fetches and any explicit-rejection upload share one clock.
+    const callMedia=(method,body)=>{
+      const remaining=deadline-Date.now();
+      return remaining>0?this.call(method,body,remaining):null;
+    };
     const data={chat_id:chat,caption,parse_mode:'HTML',disable_notification:true,...options};
     const field=video?'video':'photo';
     const method=editMessageId?'editMessageMedia':video?'sendVideo':'sendPhoto';
@@ -110,7 +127,7 @@ export class Telegram {
         const media=saved.album.map((url,index)=>({
           type:'photo',media:cached?.[index]??url+'/file',...(index===0?{caption,parse_mode}:{}),
         }));
-        try {return await this.call('sendMediaGroup',{...albumData,media});}
+        try {return await callMedia('sendMediaGroup',{...albumData,media});}
         catch(error) {
           if(cached||!rejectedUrl(error))throw error;
         }
@@ -120,10 +137,10 @@ export class Telegram {
         const upload=media.map((item,i)=>({...item,media:'attach://'+attachments[i].field}));
         return this.uploadMedia({...albumData,media:upload},attachments,'sendMediaGroup',deadline-Date.now());
       }
-      if(cached)return this.call(method,input(cached[0]));
+      if(cached)return callMedia(method,input(cached[0]));
       if(!video&&saved.size>TELEGRAM_PHOTO_LIMIT)return null;
       if(saved.size<=(video?TELEGRAM_URL_VIDEO_LIMIT:TELEGRAM_URL_PHOTO_LIMIT)) {
-        try {return await this.call(method,input(saved.url+'/file'));}
+        try {return await callMedia(method,input(saved.url+'/file'));}
         catch(error) {
           // A failed URL download can be recovered from R2 without asking the
           // provider again. Never repeat ambiguous sends or unrelated errors.
@@ -181,7 +198,7 @@ export class Telegram {
       const {source,readable,writable}=mediaUpload(data,attachments,boundary);
       const [sent]=await Promise.all([
         this.request(method,{headers:{'Content-Type':`multipart/form-data; boundary=${boundary}`},body:readable,signal}),
-        source.pipeTo(writable,{signal}).catch(()=>{throw new TelegramError(0,'Telegram media upload was not confirmed');}),
+        source.pipeTo(writable,{signal}).catch(()=>{throw unconfirmedRequest(signal,'Telegram media upload was not confirmed');}),
       ]);
       return sent;
     } finally {
