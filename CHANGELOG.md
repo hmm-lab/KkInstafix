@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.10] - 2026-12-29
+
+### Fixed
+
+- Recover a verified single JPEG from RedditEZ when vxReddit fails. Only show the thumbnail warning when a video was expected. A player card keeps the video retry available even when it supplies only a poster.
+- Read RedditEZ media details that follow its large inline stylesheet within the existing download deadline and a bounded response size.
+
 ## [2.5.9] - 2026-12-29
 
 ### Fixed

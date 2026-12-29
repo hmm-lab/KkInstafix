@@ -415,6 +415,159 @@ test('Reddit photos keep the title and description in Telegram and on the saved 
   } finally {mediaResponse=undefined;}
 });
 
+const ezSearch='search_'+'deca12'.repeat(4);
+const ezSource='https://embedez.com/api/v2/redirect/'+ezSearch+'?path=content.media.0.source';
+const ezPhoto=(source=ezSource,extra='')=>new Response(
+  '<meta property="og:title" content="pics (@r/pics)">'+
+  '<meta property="og:description" content="Posted in r/pics by u/name · Mountain view #travel">'+
+  '<meta property="og:site_name" content="EmbedEZ • 1 - 1 of 1">'+
+  '<meta name="twitter:card" content="summary_large_image">'+
+  '<meta property="og:url" content="https://embedez.com/embed/'+ezSearch+'">'+
+  '<meta property="og:image" content="'+source+'">'+extra,{headers:{'Content-Type':'text/html'}});
+
+test('RedditEZ recovers a full photo, keeps the caption and reuses the saved file',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  const raw='https://www.reddit.com/r/pics/comments/ezphoto1/view/?share_id=tracking';
+  const destination='https://i.redd.it/mountain.jpeg';
+  mediaResponse=u=>{
+    if(u.hostname==='embedez.com'&&u.pathname==='/download')return ezPhoto();
+    if(u.href===ezSource)return new Response(null,{status:302,headers:{Location:destination}});
+    if(u.href===destination)return file(image,'image/jpeg');
+    return new Response(null,{status:503});
+  };
+  try {
+    const sent=await post('Nice '+raw,-910);
+    assert.deepEqual(downloads,['https://vxreddit.com/r/pics/comments/ezphoto1/',
+      'https://embedez.com/download?q=https://reddit.com/r/pics/comments/ezphoto1/',ezSource,destination]);
+    assert.equal(methods.filter(call=>call.method==='sendPhoto').length,1);
+    assert.match(sent.caption,/Mountain view/);
+    assert.match(sent.caption,/Nice/);
+    assert.doesNotMatch(sent.caption,/thumbnail|tracking|Posted in|#travel|search_/);
+    const saved=await request(new URL(sent.photo).pathname);
+    assert.deepEqual(new Uint8Array(await saved.arrayBuffer()),image);
+    downloads.length=0;
+    assert.equal((await post('https://redd.it/ezphoto1',-911)).photo,sent.photo);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('RedditEZ never substitutes a photo for a video or the first item for a gallery',async()=>{
+  const poster='https://i.redd.it/poster.jpg';
+  const videoTag='<meta property="og:type" content="video.other">';
+  const variants=['primary','backup','gallery','ambiguous','thumbnail','mismatch','parameters','disabled','player'];
+  await db.prepare('INSERT INTO chat_settings(chat_id,provider_fallback) VALUES(-927,0)').run();
+  try {
+    for(const [i,kind] of variants.entries()){
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>{
+        if(u.hostname==='vxreddit.com'&&kind==='player')return new Response(
+          '<meta name="twitter:card" content="player"><meta name="twitter:player" content="https://example.org/clip">'+
+          '<meta property="og:image" content="'+poster+'">',{headers:{'Content-Type':'text/html'}});
+        if(u.hostname==='vxreddit.com')return kind==='primary'?new Response(videoTag+
+          '<meta property="og:image" content="'+poster+'">',{headers:{'Content-Type':'text/html'}}):new Response(null,{status:503});
+        if(u.hostname==='embedez.com'&&u.pathname==='/download'){
+          if(kind==='ambiguous')return card('og:image',poster);
+          if(kind==='gallery')return ezPhoto(ezSource,'<meta property="og:site_name" content="EmbedEZ • 1 - 1 of 3">');
+          if(kind==='backup')return ezPhoto(ezSource,videoTag);
+          if(kind==='thumbnail')return ezPhoto(ezSource.replace('.source','.thumbnail'));
+          if(kind==='mismatch')return ezPhoto(ezSource.replace('deca12','abcdef'));
+          if(kind==='parameters')return ezPhoto(ezSource+'&other=1');
+          return ezPhoto();
+        }
+        return file(image,'image/jpeg');
+      };
+      const sent=await post('https://reddit.com/r/pics/comments/choice'+i+'/',-920-i);
+      assert.equal(downloads.length,kind==='disabled'?1:2,kind);
+      assert.ok(!methods.some(m=>m.method==='sendPhoto'||m.method==='sendVideo'),kind);
+      const known=['primary','backup','player'].includes(kind);
+      assert.equal(sent.text.includes('thumbnail'),known,kind);
+      assert.equal(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'),known,kind);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('RedditEZ photo recovery rejects untrusted redirects, mismatched bytes and oversized media',async()=>{
+  const jpeg='https://i.redd.it/example.jpg';
+  const variants={host:jpeg.replace('it/','it.example/'),preview:jpeg.replace('i.redd','preview.redd'),
+    http:jpeg.replace('https','http'),port:jpeg.replace('.it/','.it:444/'),credentials:jpeg.replace('//','//name@'),
+    path:jpeg.replace('/example','/more/example'),query:jpeg+'?x=1',fragment:jpeg+'#x',
+    recursive:jpeg,html:jpeg,video:jpeg,oversized:jpeg};
+  try {
+    for(const [i,[kind,destination]] of Object.entries(variants).entries()){
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>{
+        if(u.href===ezSource)return new Response(null,{status:302,headers:{Location:destination}});
+        if(u.hostname==='embedez.com')return ezPhoto();
+        if(u.href===jpeg){
+          if(kind==='recursive')return new Response(null,{status:302,headers:{Location:'https://i.redd.it/other.jpg'}});
+          if(kind==='html')return file(new TextEncoder().encode('<html>error</html>'),'image/jpeg');
+          if(kind==='video')return file(video,'video/mp4');
+          return file(image,'image/jpeg',12*1024*1024+1);
+        }
+        return new Response(null,{status:503});
+      };
+      const id='blocked'+i;
+      const sent=await post('https://reddit.com/r/pics/comments/'+id+'/',-940-i);
+      assert.deepEqual(downloads.slice(2),destination===jpeg?[ezSource,jpeg]:[ezSource],kind);
+      assert.equal((await (await mf.getR2Bucket('MEDIA_BUCKET')).head('daily/'+digest('reddit:'+id))),null,kind);
+      assert.ok(!methods.some(m=>m.method==='sendPhoto'||m.method==='sendVideo'),kind);
+      assert.doesNotMatch(sent.text,/thumbnail/);
+      if(kind==='oversized')assert.match(sent.text,/size limit/);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('RedditEZ finds late video metadata only after a bounded inline stylesheet',async()=>{
+  const style='<style data-precedence="next" data-href="/_next/static/css/ez-global-ab0123456789.css">';
+  const relay='https://proxy.embedez.com/render/video.mp4?'+new URLSearchParams({
+    videoUrl:'https://v.redd.it/late/CMAF_720.mp4',audioUrl:'https://v.redd.it/late/CMAF_AUDIO_128.mp4',headers:'{}',
+  });
+  const tags='<meta property="og:video" content="'+relay+'">';
+  const end='</style>';
+  // Split the closing tag across two reads, as it may be on the network.
+  const large=style.padEnd(12*16384-4,'x');
+  const cases=[large+end+tags+'</head>',large+tags,style+'x'.repeat(265000)+end+tags,
+    '<style>'+'x'.repeat(40000)+end+tags,large+end+'x'.repeat(33000)+tags,
+    large+end+'</head><body>'+tags,style+tags+end+'</head>'];
+  try {
+    for(const [i,body] of cases.entries()){
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>{
+        if(u.hostname==='embedez.com')return new Response(body,{headers:{'Content-Type':'text/html'}});
+        if(u.href===relay)return file(video,'video/mp4');
+        return new Response(null,{status:503});
+      };
+      const sent=await post('https://reddit.com/r/example/comments/late'+i+'/',-960-i);
+      assert.equal(downloads.includes(relay),i===0);
+      assert.equal(!!sent?.video,i===0);
+      assert.equal(downloads.length,i===0?3:2);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('RedditEZ photo recovery leaves twelve requests for delivery and cleanup',async()=>{
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{}};
+  for(const remaining of [13,14]){
+    const budget=new InvocationBudget(),seen=[];
+    budget.fetches=budget.limits.fetches-remaining-2;
+    const net=budget.network(async url=>{
+      seen.push(url);
+      if(url===ezSource)return new Response(null,{status:302,headers:{Location:'https://i.redd.it/example.jpg'}});
+      if(url.startsWith('https://embedez.com/download'))return ezPhoto();
+      return new Response(null,{status:503});
+    });
+    const link={platform:'reddit',url:'https://reddit.com/r/pics/comments/reserve/'};
+    await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true});
+    assert.deepEqual(seen.slice(2),remaining===14?[ezSource,'https://i.redd.it/example.jpg']:[]);
+    assert.ok(budget.limits.fetches-budget.fetches>=12);
+  }
+});
+
 test('saved-media captions keep one short excerpt from noisy or repeated metadata',()=>{
   const text='The route follows the coast. '+('Look for the footpath near the dunes. '.repeat(7));
   const caption=savedMediaCaption({context:{title:'travel (@r/travel)',

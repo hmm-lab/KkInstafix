@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.9
+- Release: 2.5.10
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -163,9 +163,23 @@ Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
 links with a specific carousel index preserve that selection through the normal
 preview. The saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
-comment links and text-only posts keep their normal previews. Reddit video
-downloads try vxReddit first and use RedditEZ when the primary source fails
-and provider fallback is enabled. Both attempts share the 22-second deadline.
+comment links and text-only posts keep their normal previews.
+
+Reddit downloads try vxReddit first and use RedditEZ when the primary source
+fails and provider fallback is enabled. Both attempts share the 22-second
+deadline. RedditEZ sometimes places its global stylesheet before the card.
+The Worker skips this recognised block within a 256 KiB total read limit.
+The metadata window remains 32 KiB. Other providers and scheduled checks
+keep their existing read limits.
+
+RedditEZ can recover a single JPEG if its card identifies one original photo
+and neither provider has identified a video. The redirect must match the
+card ID, select the source file and lead directly to a JPEG on `i.redd.it`.
+The Worker checks the file size, content type and JPEG signature before
+saving it. This adds up to two requests after the backup card, with twelve
+left for Telegram and cleanup. Gallery covers, video posters and unrelated
+redirects stay ineligible. No new provider or scheduled task is required.
+
 The Worker maps simple `redd.it/<id>` links directly to `www.reddit.com/comments/<id>`
 without a redirect request. This covers five to eight lowercase letters or
 digits with at least one digit, an optional trailing slash and optional
@@ -222,6 +236,11 @@ with the full file. An out-of-bounds range can require a metadata lookup
 before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
+
+To roll back Reddit photo recovery and the extended stylesheet handling,
+restore Worker 2.5.9 (build `9f5a54b`) and check the build and saved-media
+binding at `/health`. The previous build reads the same saved files and
+requires no database changes.
 
 To roll back the Instagram backup order and redirect support, restore
 Worker 2.5.8 (build `688b663`) and verify the build and saved-media binding

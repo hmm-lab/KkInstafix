@@ -493,3 +493,24 @@ media, simulated failures of earlier sources, local storage and simulated
 Telegram responses. No temporary CDN addresses were recorded here. The last
 hop costs at most one additional request under the existing request cap.
 The preview catalogue and scheduled checks are unchanged.
+
+## RedditEZ single photos and late metadata, 29 December 2026
+
+The previous fallback treated every RedditEZ image as a video thumbnail.
+Two public single-photo cards pointed to the original media item via
+`content.media.0.source`. Each redirect led to the same `i.redd.it` JPEG
+as the vxReddit and Embeds.now cards. The two files measured 750 × 756 and
+3024 × 4032 pixels. Both reached local storage and simulated Telegram photo
+delivery with the primary provider unavailable.
+
+A separate response placed the Open Graph title around byte 198,000.
+The normal layout placed it around byte 4,300. Only the layout with the
+recognised inline stylesheet receives a larger read allowance. The Worker
+discards that stylesheet as it reads, caps total input at 256 KiB, and
+keeps the same 32 KiB metadata window. It stops at the end of the head.
+
+The fallback also delivered two public clips with audio through the renderer
+and the packaged media route. Tests cover a split closing tag, excessive or
+unclosed styles, unexpected redirect hosts, non-JPEG content, video evidence,
+gallery covers, cache reuse, disabled fallback and the delivery request reserve.
+Provider order, scheduled checks, expiry and storage caps stay unchanged.

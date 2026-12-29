@@ -11,6 +11,7 @@ const INSTAGRAM_BACKUP_START_MS=10000;
 const DELIVERY_RESERVE=12;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
 const REDDIT_FIRST_SOURCE_TIMEOUT_MS=9000;
+const EMBEDEZ_STYLE=/<style data-precedence="next" data-href="\/_next\/static\/css\/ez-global-[a-f0-9]+\.css">/;
 const REDDIT_RENDERER='ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws';
 const MAX_FILES=119;
 const MAX_STORAGE_BYTES=MAX_FILES*MAX_VIDEO_BYTES;
@@ -207,10 +208,42 @@ async function redditVideo(raw,base,get) {
   return rendered.status===307&&destination===output?get(output):null;
 }
 
-async function embedEzRedditVideo(raw,base,canonical,get) {
+// EmbedEZ sometimes inlines its global stylesheet before the Open Graph tags.
+// Skip only that recognised block and keep at most 32 KiB of metadata.
+async function redditEzHead(stream) {
+  if(!stream)return '';
+  const reader=stream.getReader({mode:'byob'}),decoder=new TextDecoder();
+  const limit=32768;
+  let text='',total=0,until=limit,style=false;
+  try {
+    while(total<until) {
+      const {done,value}=await reader.read(new Uint8Array(Math.min(16384,until-total)));
+      if(done)break;
+      total+=value.length;
+      text+=decoder.decode(value,{stream:true});
+      if(until===limit&&EMBEDEZ_STYLE.test(text.slice(0,1024))) {
+        style=true;
+        until=256*1024;
+      }
+      if(style) {
+        const end=text.indexOf('</style>');
+        // A closing tag can straddle two network reads.
+        if(end<0){text=text.slice(-7);continue;}
+        text=text.slice(end+8);
+        style=false;
+        until=Math.min(until,total+limit-new TextEncoder().encode(text).length);
+      }
+      const head=text.indexOf('</head>');
+      if(head>=0)return text.slice(0,head);
+    }
+    return style?'':text;
+  } finally {await reader.cancel();reader.releaseLock();}
+}
+
+async function embedEzRedditMedia(raw,base,canonical,get,videoExpected) {
   const url=mediaUrl(raw,base);
   if(url.username||url.password||url.hash)return null;
-  if(url.origin==='https://proxy.embedez.com'&&url.pathname==='/render/video.mp4') {
+  if(videoExpected&&url.origin==='https://proxy.embedez.com'&&url.pathname==='/render/video.mp4') {
     const video=url.searchParams.get('videoUrl'),audio=url.searchParams.get('audioUrl');
     if(url.searchParams.size!==3||url.searchParams.get('headers')!=='{}'||!video||!audio)return null;
     const id=redditTrackId(video,/^\/([a-z0-9]+)\/(?:CMAF|DASH)_\d+(?:_v\d+)?\.mp4$/i);
@@ -224,6 +257,10 @@ async function embedEzRedditVideo(raw,base,canonical,get) {
   const location=response.headers.get('Location');
   await response.body?.cancel();
   if(![302,307].includes(response.status)||!location)return null;
+  if(!videoExpected) {
+    if(!/^https:\/\/i\.redd\.it\/[\w-]+\.jpe?g$/i.test(location))return null;
+    return get(location);
+  }
   const file=new URL(location);
   if(file.origin!=='https://packaged-media.redd.it'||file.username||file.password||file.hash||
     !/^\/[a-z\d]+\/pb\/m2-res_\d+p\.mp4$/i.test(file.pathname))return null;
@@ -267,6 +304,19 @@ async function checkedFile(response,video,signal) {
     return {status:'incomplete'};
   }
   return {response,type,size,signal,start};
+}
+
+async function redditPhoto(response,signal) {
+  const file=await checkedFile(response,false,signal);
+  if(!file.response)return file;
+  if(file.type==='image/jpeg'&&file.size>=3) {
+    const reader=response.body.getReader({mode:'byob'});
+    try {file.start=(await reader.readAtLeast(3,new Uint8Array(3))).value;}
+    finally {reader.releaseLock();}
+    if(file.start?.[0]===255&&file.start[1]===216&&file.start[2]===255)return file;
+  }
+  await response.body.cancel();
+  return {status:'source'};
 }
 
 function mediaMatch(url,platform,source) {
@@ -406,17 +456,18 @@ async function download(source,platform,provider,net,signal,slots,evidence,hasRo
     await card.body?.cancel();
     return {status:'source'};
   }
-  const {body}=await prefix(card.body,32768);
+  const body=redditFallback?await redditEzHead(card.body):(await prefix(card.body,32768)).body;
   const gallery=[];
   const values=openGraph(body,platform==='reddit'?gallery:undefined);
   const video=values['og:video:secure_url']||values['og:video:url']||values['og:video']||values['twitter:player:stream'];
   // A video card can have only a poster while its render is unavailable.
   // Keep that evidence for the alternate source and subsequent retries.
-  if(platform==='reddit'&&(/^video(?:\.|$)/i.test(values['og:type']??'')||
+  if(platform==='reddit'&&((values['twitter:card']==='player'&&values['twitter:player'])||
+      /^video(?:\.|$)/i.test(values['og:type']??'')||
       /^video\//i.test(values['og:video:type']??''))) {
     evidence.video=true;
   }
-  const requireVideo=expectsVideo(platform,source)||evidence.video||redditFallback;
+  const requireVideo=expectsVideo(platform,source)||evidence.video;
   const image=values['og:image:secure_url']||values['og:image:url']||values['og:image']||values['twitter:image'];
   if(requireVideo&&!video&&image)return {status:'thumbnail'};
   if(!usableMetadata(body,'text/html',requireVideo,values)||!(video||image))return {status:'source'};
@@ -433,6 +484,14 @@ async function download(source,platform,provider,net,signal,slots,evidence,hasRo
     const file=await checkedFile(await get(clip),true,signal);
     return file.response?{files:[file],context}:file;
   }
+  if(redditFallback&&!video) {
+    // Only a single original is eligible. A gallery cover and a poster also use og:image.
+    if(!hasRoom(2)||gallery.length!==1||image!==gallery[0]||values['og:site_name']!=='EmbedEZ • 1 - 1 of 1'||
+        values['twitter:card']!=='summary_large_image'||values['twitter:player'])return {status:'source'};
+    const response=await embedEzRedditMedia(image,target,values['og:url'],get,false);
+    const file=await redditPhoto(response,signal);
+    return file.response?{files:[file],context}:file;
+  }
   if(!video&&gallery.length>1) {
     const files=await imageFiles(gallery,target,get,signal,slots);
     return files.length?{files,context}:{status:'source'};
@@ -440,7 +499,7 @@ async function download(source,platform,provider,net,signal,slots,evidence,hasRo
   const raw=video||image;
   const url=approvedMedia(raw,target);
   let media;
-  if(redditFallback&&video)media=await embedEzRedditVideo(raw,target,values['og:url'],get);
+  if(redditFallback&&video)media=await embedEzRedditMedia(raw,target,values['og:url'],get,true);
   else if(platform==='reddit'&&video)media=await redditVideo(raw,target,get);
   else if(url&&mediaMatch(url,platform,source)) {
     media=await get(url.href);
