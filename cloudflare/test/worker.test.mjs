@@ -106,6 +106,45 @@ test('TikTok short links get an equivalent proxy when expansion fails',async()=>
     assert.equal(result.preview,target);
   }
 });
+test('TikTok landing pages never replace the share code or poison the expansion cache',async()=>{
+  const raw='https://vm.tiktok.com/ZNew2Xa1j/?_t=private';
+  const cache=new JsonCache(memoryCache(),'https://bot.example');
+  let calls=0;
+  const redirect=location=>async()=>{
+    calls++;
+    return new Response(null,{status:302,headers:{location}});
+  };
+  for(const destination of ['https://www.tiktok.com/?_r=1','https://www.tiktok.com/login?redirect=home',
+    'https://tiktok.com.example.org/@name/video/456','https://www.tiktok.com:8888/@name/video/456']){
+    const result=await fixLink(raw,{},{},{},redirect(destination),false,{},cache);
+    assert.equal(result.url,'https://vm.tiktokez.com/ZNew2Xa1j/');
+    assert.equal(result.preview,result.url);
+  }
+  const valid=redirect('https://www.tiktok.com/@u/video/456?_r=1');
+  assert.equal((await fixLink(raw,{},{},{},valid,false,{},cache)).url,'https://tiktokez.com/@u/video/456');
+  assert.equal((await fixLink(raw,{},{},{},valid,false,{},cache)).url,'https://tiktokez.com/@u/video/456');
+  assert.equal(calls,5);
+  const home=redirect('https://www.tiktok.com/?_r=1');
+  for(const link of ['https://vt.tiktok.com/abc/','https://www.tiktok.com/t/abc/']){
+    assert.equal((await fixLink(link+'?_t=private',{},{},{},home,true)).url,link);
+  }
+});
+test('same-host social shares stop on a real post and keep the original on a login redirect',async()=>{
+  for(const [raw,path] of [
+    ['https://www.tiktok.com/t/code/','/@artist/photo/123'],
+    ['https://www.instagram.com/share/reel/code/','/reel/ABC/'],
+    ['https://www.reddit.com/r/example/s/code/','/r/example/comments/abc/post/'],
+  ]){
+    const calls=[];
+    const resolve=location=>fixLink(raw,{},{},{},async url=>{
+      calls.push(url);
+      return new Response(null,{status:302,headers:{location}});
+    },true);
+    assert.equal((await resolve(path)).url,new URL(path,raw).href);
+    assert.equal((await resolve('/accounts/login/?next=private')).url,raw);
+    assert.deepEqual(calls,[raw,raw]);
+  }
+});
 test('TikTok click-through is independent of preview health, while /clean keeps the input host',async()=>{
   const input='https://www.tiktok.com/@u/video/123?_t=secret';
   const stamp=Math.floor(Date.now()/1000);
@@ -1036,6 +1075,7 @@ test('provider probes follow one verified cross-host redirect and keep the media
     ['https://zzinstagram.com/reel/Fixture/','https://hhinstagram.com/reel/Fixture/'],
     ['https://tiktokez.com/@u/video/1','https://embedez.com/download?q=example'],
     ['https://kktiktok.com/@u/video/1','https://v16m.tiktokcdn-us.com/media.mp4'],
+    ['https://kktiktok.com/@u/video/1','https://v19.tiktokcdn-us.com/abc/video/tos/sample/'],
   ]){
     const checked=[];
     const net=async url=>{
@@ -1060,6 +1100,7 @@ test('provider probes follow one verified cross-host redirect and keep the media
   assert.equal(thumbnail.evidence,'no_video_metadata');
   const misleading='<meta name="og:description" content="Sorry, that post doesn&#x27;t exist :("><meta content="FxTwitter" property="og:title">';
   assert.equal(usableMetadata(misleading),false);
+  assert.equal(usableMetadata('<meta property="og:title" content="Couldn&#x27;t load this post | EmbedEZ"><meta property="og:image" content="default.png">'),false);
   assert.equal(usableMetadata('<meta data-property="og:video" content="https://cdn.example/video.mp4">'),false);
   assert.equal(usableMetadata('<meta property="og:title" content="Author > example"><meta property="og:image" content="image.jpg">'),true);
 });

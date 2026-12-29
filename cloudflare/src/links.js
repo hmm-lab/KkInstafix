@@ -161,33 +161,54 @@ function canonical(raw) {
   }
   return raw;
 }
+function socialShare(url) {
+  const host=hostOf(url);
+  if(host==='vm.tiktok.com'||host==='vt.tiktok.com'||(host==='tiktok.com'&&/^\/t\//i.test(url.pathname)))return 'tiktok';
+  if(host==='instagram.com'&&/^\/share\//i.test(url.pathname))return 'instagram';
+  if(host==='redd.it'||(host==='reddit.com'&&/^\/r\/[^/]+\/s\//i.test(url.pathname)))return 'reddit';
+  return null;
+}
+
+function shareDestination(url,platform) {
+  // Generic shorteners can point anywhere. A social share must stay on its
+  // own service and must not lose its code to a home, consent or login page.
+  return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&platformFor(url)===platform&&
+    !/^\/+(?:(?:accounts\/)?(?:login|signup|consent|challenge|explore|foryou)(?:\/|$)|$)/i.test(url.pathname);
+}
+
 // Expand known share links only, following at most four redirects and never
 // fetching arbitrary user-supplied hosts. Each hop has its own bounded deadline.
 export async function expand(raw, net=fetch, cache=null) {
   const first = new URL(raw), h = hostOf(first);
-  if (!SHORT_LINK_DOMAINS.includes(h) && !(
-    (h==='instagram.com' && /^\/share\//i.test(first.pathname)) ||
-    (h==='tiktok.com' && /^\/t\//i.test(first.pathname)) ||
-    (h==='reddit.com' && /^\/r\/[^/]+\/s\//i.test(first.pathname)))) return raw;
+  const social=socialShare(first);
+  if (!social&&!SHORT_LINK_DOMAINS.includes(h))return raw;
   const cached=await cache?.get('expand',raw);
-  if(typeof cached==='string')return cached;
+  if(typeof cached==='string'&&URL.canParse(cached)&&(!social||shareDestination(new URL(cached),social)))return cached;
   let current = raw;
   const finish=async value=>{if(value!==raw&&value.length<=8192)await cache?.put('expand',raw,value,300);return value;};
   for (let i=0;i<4;i++) {
     const u = new URL(current), host = hostOf(u);
     if (!(SHORT_LINK_DOMAINS.includes(host) || platformFor(u))) return current;
     try {
-      const timeout=i===0&&['vm.tiktok.com','vt.tiktok.com','tiktok.com'].includes(h)?6000:2000;
+      const timeout=i===0&&social==='tiktok'?6000:2000;
       const r = await net(current,{redirect:'manual',headers:{'User-Agent':'TelegramBot (like TwitterBot)'},signal:AbortSignal.timeout(timeout)});
       await r.body?.cancel();
-      if (r.status<300 || r.status>=400 || !r.headers.get('location')) return r.ok?finish(current):current;
+      if (r.status<300 || r.status>=400 || !r.headers.get('location')) {
+        if(social)return raw;
+        return r.ok?finish(current):current;
+      }
       const next = new URL(r.headers.get('location'),current);
       if (!['https:','http:'].includes(next.protocol) || next.username || next.password) return raw;
+      if(social) {
+        if(next.href===current||next.href===raw)return raw;
+        if(socialShare(next)===social&&next.protocol==='https:'&&!next.port){current=next.href;continue;}
+        return shareDestination(next,social)?finish(next.href):raw;
+      }
       current = next.href;
       if (hostOf(next) !== host && !SHORT_LINK_DOMAINS.includes(hostOf(next))) return finish(current);
-    } catch { return current; }
+    } catch { return social?raw:current; }
   }
-  return current;
+  return social?raw:current;
 }
 export async function fixLink(raw, settings={}, choices={}, overrides={}, net=fetch, clean=false, health={},cache=null) {
   const [trimmed,tail] = trim(raw);

@@ -65,7 +65,11 @@ See the [public post checks](PROVIDER_REVIEW.md#instagram-and-facebook-provider-
 TikTok links in reposts and inline shares open on `tiktokez.com`, which serves
 public posts through EmbedEZ. Changing the Telegram preview provider keeps
 the same clickable link. The bot tries to expand short links first. If
-expansion fails it uses the equivalent TikTokEZ share route. Retry or `/refresh`
+expansion fails it uses the equivalent TikTokEZ share route. When TikTok,
+Instagram or Reddit redirects a share to a homepage, sign-in page or unrelated
+site, the Worker keeps the original share path and skips caching the redirect.
+It stops at a valid post URL, avoiding an extra page fetch on the same host.
+Retry or `/refresh`
 also updates the clickable link on an older repost when it edits that message.
 `/clean` follows its tracking-only policy. See the
 [browser checks](PROVIDER_REVIEW.md#tiktok-browser-click-through).
@@ -161,7 +165,10 @@ Run `npm run build --prefix cloudflare` and
 `npm run test:media:live --prefix cloudflare` with `ffprobe` installed.
 This opt-in check uses real public provider responses, the built Worker and
 temporary local D1/R2 stores. It checks the approximately 22 MB Instagram Reel,
-an Instagram album, a Facebook Reel, Reddit audio and a TikTok short link.
+an Instagram album, a Facebook Reel, Reddit audio and a TikTok short link
+with audio. When a sample share expires, verify a fresh public short link and
+its matching video ID before updating the fixture. Keep expired-link handling
+covered by the offline tests.
 In the designated Telegram staging chat, send the same fixtures, play the videos
 including Reddit audio, and check the album and proxy link before promoting.
 

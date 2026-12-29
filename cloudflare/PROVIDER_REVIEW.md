@@ -349,6 +349,23 @@ A public post that returned 404 from the vxReddit renderer yielded a 14.9 MB
 MP4 with video and audio through EmbedEZ. If both sources fail for a known
 video, the preview offers **Retry video**.
 
+## TikTok playback and short shares — 28 December 2026
+
+The previous public short link `ZNew2Xa1j` redirected to the TikTok homepage.
+The bot used to cache that result and replace the post with the home URL.
+The offline regression test now covers this response, including the cleaned
+click target and undo. The replacement live fixture `ZGdX34HQg` redirected
+to video `7708770474159033608`. The built Worker saved a 2,151,657-byte
+MP4 with video and audio in the local playback test.
+
+KKTikTok returned `v19.tiktokcdn-us.com` for videos `7340835370520759595`
+and `7266997617014426922`. Both downloads had H.264 video and AAC audio
+according to ffprobe. The saver accepts this exact host on the existing
+HTTPS clip path. No wildcard CDN, extra provider or scheduled probe was
+added. The EmbedEZ error card for the old sample included a generic image
+and an encoded apostrophe in its failure title. It no longer counts as
+successful metadata. These checks used simulated Telegram delivery.
+
 ## Saved-media playback — 13 December 2026
 
 | Platform | Saved-media sources | Evidence |

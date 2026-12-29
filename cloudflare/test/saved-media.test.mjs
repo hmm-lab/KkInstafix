@@ -428,6 +428,50 @@ test('a TikTok short link becomes native media, with two usable proxy paths on f
   } finally {nativeError=undefined;mediaResponse=undefined;}
 });
 
+test('a TikTok homepage redirect keeps the share code in the group, /clean and undo',async()=>{
+  const raw='https://vm.tiktok.com/ZNew2Xa1j/?_t=private';
+  const chat=-641;
+  downloads.length=0;
+  mediaResponse=()=>new Response(null,{status:302,headers:{Location:'https://www.tiktok.com/?_r=1'}});
+  try {
+    const sent=await post(raw,chat);
+    assert.equal(sent.link_preview_options.url,'https://vm.tiktokez.com/ZNew2Xa1j/');
+    assert.match(sent.text,/href="https:\/\/vm\.tiktokez\.com\/ZNew2Xa1j\/"/);
+    assert.doesNotMatch(sent.text,/private/);
+    const botId=methods.find(m=>m.method==='sendMessage').result.message_id;
+    const clean=await post('/clean '+raw,chat);
+    assert.match(clean.text,/https:\/\/vm\.tiktok\.com\/ZNew2Xa1j\//);
+    assert.doesNotMatch(clean.text,/private/);
+    assert.equal((await post('/undo',chat,{reply_to_message:{message_id:botId}})).text,raw);
+    assert.deepEqual(downloads,[raw,raw]);
+  } finally {mediaResponse=undefined;}
+});
+
+test('TikTok downloads follow the observed v19 clip path and reject unrelated redirects',async()=>{
+  const valid='https://v19.tiktokcdn-us.com/abc/123/video/tos/useast5/clip/?token=temporary';
+  for(const [index,location] of [valid,valid.replace('.com/','.com.example.org/'),
+    valid.replace('/video/tos/','/unrelated/'),valid.replace('.com/','.com:8443/')].entries()){
+    await resetBurst();
+    downloads.length=0;
+    mediaResponse=u=>{
+      if(u.hostname==='tnktok.com')return new Response(null,{status:403});
+      if(u.hostname==='kktiktok.com')return new Response(null,{status:302,headers:{Location:location}});
+      return file(video,'video/mp4');
+    };
+    try {
+      const result=await post('https://www.tiktok.com/@creator/video/300'+index,-642-index);
+      if(location===valid){
+        assert.ok(result.supports_streaming);
+        assert.equal(downloads.at(-1),valid);
+        assert.doesNotMatch(JSON.stringify(result),/token=temporary/);
+      } else {
+        assert.equal(downloads.length,2);
+        assert.ok(result.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+      }
+    } finally {mediaResponse=undefined;}
+  }
+});
+
 test('valid Instagram carousels and Reddit galleries send up to four photos with context',async()=>{
   const ig='https://instagram.com/p/Carousel/';
   const reddit='https://www.reddit.com/r/pics/comments/galleryid/a_gallery/';
@@ -599,7 +643,7 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
     ['Instagram carousel','https://instagram.com/p/DKMv_h9o_Oj/','ig:/p/DKMv_h9o_Oj','album'],
     ['Facebook Reel','https://facebook.com/reel/1134423309335584/','fb:/reel/1134423309335584','video'],
     ['Reddit video and sound','https://reddit.com/r/PublicFreakout/comments/fcim8n/','reddit:fcim8n','audio'],
-    ['TikTok short link','https://vm.tiktok.com/ZNew2Xa1j/','tiktok:7266997617014426922','video'],
+    ['TikTok short link','https://vm.tiktok.com/ZGdX34HQg/','tiktok:7708770474159033608','audio'],
   ];
   const trace=[];
   mediaResponse=async (url,request)=>{

@@ -1,4 +1,4 @@
-import {expectsVideo,openGraph,prefix,usableMetadata} from './health.js';
+import {expectsVideo,isTikTokVideoHost,openGraph,prefix,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
 import {hash,hex,readBounded} from './security.js';
 
@@ -27,8 +27,6 @@ const mediaPaths={
   'i.redd.it':/^\/[\w-]+\.(?:jpe?g|png|webp)$/i,
   'embeds.now':/^\/media\/(?:ig\/[\w-]+\/\d+|mx\/facebook-[\w~-]+)\.mp4$/,
   'tnktok.com':/^\/generate\/video\/\d+\.mp4$/,
-  'v16m.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
-  'v16m-default.tiktokcdn-us.com':/^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/,
 };
 const contentType=r=>(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();
 const clock=()=>Math.floor(Date.now()/1000);
@@ -165,8 +163,9 @@ function mediaUrl(raw,base) {
 
 function approvedMedia(raw,base) {
   const u=mediaUrl(raw,base);
-  return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&
-    Object.hasOwn(mediaPaths,u.hostname)&&mediaPaths[u.hostname].test(u.pathname)?u:null;
+  if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
+  if(isTikTokVideoHost(u.hostname))return /^\/[\w/-]+\/video\/tos\/[\w/-]+\/$/.test(u.pathname)?u:null;
+  return Object.hasOwn(mediaPaths,u.hostname)&&mediaPaths[u.hostname].test(u.pathname)?u:null;
 }
 
 function redditTrackId(value,pattern) {
@@ -241,6 +240,7 @@ async function checkedFile(response,video,signal) {
 
 function mediaMatch(url,platform,source) {
   const id=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+  if(isTikTokVideoHost(url.hostname))return platform==='tiktok';
   if(url.hostname==='embeds.now') {
     if(platform==='instagram')return url.pathname.startsWith('/media/ig/'+id+'/');
     if(platform==='facebook') {
@@ -257,7 +257,7 @@ async function tiktokFile(response,target,get) {
   const location=response.headers.get('Location');
   await response.body?.cancel();
   const url=location&&approvedMedia(location,target);
-  return url&&['v16m.tiktokcdn-us.com','v16m-default.tiktokcdn-us.com'].includes(url.hostname)?get(url.href):null;
+  return url&&isTikTokVideoHost(url.hostname)?get(url.href):null;
 }
 
 async function galleryFile(url,get,signal) {
