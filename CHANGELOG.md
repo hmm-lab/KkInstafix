@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.9] - 2026-12-29
+
+### Fixed
+
+- Try the direct FxInstagram download after mBedFX for confirmed videos when both backups fit the request budget. Limit the wait for the file to start so Embeds.now still has time to respond.
+- Accept one verified Embeds.now redirect to Instagram's video servers for the same post. Keep the shared 26-second download deadline, chat preferences and existing storage limits.
+
 ## [2.5.8] - 2026-12-29
 
 ### Fixed

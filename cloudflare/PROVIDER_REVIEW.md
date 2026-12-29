@@ -470,3 +470,26 @@ The Worker only tries this route for known videos, with fallback enabled,
 when the provider is off cooldown and enough requests remain for delivery.
 It uses at most two extra requests inside the original deadline. No new
 scheduled probes, database tables or bucket permissions are required.
+
+## Instagram backup timing and redirects, 29 December 2026
+
+In a simulated outage, Worker 2.5.8 waited the full 26 seconds for a stalled
+Embeds.now response and never tried the working FxInstagram source. For five
+public clips, Embeds.now returned HTTP 302 at the matching relay address. Each destination provided a complete H.264 video
+with AAC audio. The responses used the first media item and a single
+`scontent` or `scontent-*` host under `cdninstagram.com`.
+
+Worker 2.5.9 keeps mBedFX first. When both backups fit, the Worker prefers
+FxInstagram because its direct path took two requests and the redirected
+path took three. The new order affects downloads of known videos only.
+With FxInstagram stalled, the Worker moved on after ten seconds and delivered
+one video in the simulation. If the first source has taken longer, the
+Worker reserves at least half of the remaining time for the last provider
+while waiting for FxInstagram to start.
+
+The built Worker recovered all five clips through each backup independently.
+Each saved file had 720 × 1280 video and audio. These tests used real public
+media, simulated failures of earlier sources, local storage and simulated
+Telegram responses. No temporary CDN addresses were recorded here. The last
+hop costs at most one additional request under the existing request cap.
+The preview catalogue and scheduled checks are unchanged.

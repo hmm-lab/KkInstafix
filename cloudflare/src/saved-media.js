@@ -7,6 +7,8 @@ const MAX_IMAGE_BYTES=12*1024*1024;
 // Leave headroom under Telegram's 50 MB multipart upload limit.
 const MAX_VIDEO_BYTES=40*1024*1024;
 const DOWNLOAD_TIMEOUT_MS=26000;
+const INSTAGRAM_BACKUP_START_MS=10000;
+const DELIVERY_RESERVE=12;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
 const REDDIT_FIRST_SOURCE_TIMEOUT_MS=9000;
 const REDDIT_RENDERER='ujzvxmd24pyrqqrffpjzcrw6240jjoio.lambda-url.us-east-1.on.aws';
@@ -367,7 +369,22 @@ async function instagramPost(source,target,get,signal,slots,evidence) {
   return {files,context};
 }
 
-async function download(source,platform,provider,net,signal,slots,evidence) {
+// Only the matching Embeds.now clip can redirect once to Instagram's media CDN.
+// The final response still goes through the same size, MIME and MP4 checks.
+async function instagramVideo(response,relay,source,get) {
+  const code=new URL(source).pathname.split('/').filter(Boolean).at(-1);
+  if(response.status!==302||relay!=='https://embeds.now/media/ig/'+code+'/1.mp4')return response;
+  const location=response.headers.get('Location');
+  await response.body?.cancel();
+  if(!location)return null;
+  const target=new URL(location);
+  if(target.protocol!=='https:'||target.username||target.password||target.port||target.hash||
+      !/^scontent(?:-[a-z0-9-]+)?\.cdninstagram\.com$/.test(target.hostname)||
+      !/^\/o1\/v\/t(?:2|16)\/f2\/m\d+\/[\w-]+\.mp4$/.test(target.pathname))return null;
+  return get(target.href);
+}
+
+async function download(source,platform,provider,net,signal,slots,evidence,hasRoom) {
   const redditFallback=platform==='reddit'&&provider==='ez';
   // Use the canonical landing URL from RedditEZ to leave time for the video fetch.
   const target=redditFallback?'https://embedez.com/download?q=https://reddit.com'+new URL(source).pathname:
@@ -427,29 +444,40 @@ async function download(source,platform,provider,net,signal,slots,evidence) {
   else if(platform==='reddit'&&video)media=await redditVideo(raw,target,get);
   else if(url&&mediaMatch(url,platform,source)) {
     media=await get(url.href);
+    if(platform==='instagram'&&provider==='embeds'&&video&&hasRoom(1)) {
+      media=await instagramVideo(media,url.href,source,get);
+    }
     if(platform==='tiktok')media=await tiktokFile(media,url.href,get);
   }
   const file=await checkedFile(media,!!video,signal);
   return file.response?{files:[file],context}:file;
 }
 
-async function acquire(source,platform,net,slots,fallback,evidence,allowInstagramRecovery) {
+async function acquire(source,platform,net,slots,fallback,evidence,budget,fxAvailable) {
+  const started=Date.now();
   const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
-  const providers=fallback?sources[platform]:sources[platform].slice(0,1);
+  const hasRoom=count=>!budget||budget.limits.fetches-budget.fetches>=DELIVERY_RESERVE+count;
+  let providers=fallback?sources[platform]:sources[platform].slice(0,1);
   let status='source';
-  for(const provider of providers) {
-    if(platform==='instagram'&&provider==='fx') {
-      if(status==='size'||!(evidence.video||expectsVideo(platform,source)))break;
-      if(!await allowInstagramRecovery().catch(()=>false)||deadline.aborted)break;
+  for(let index=0;index<providers.length;index++) {
+    const first=index===0&&providers.length>1;
+    let startupMs=first?(platform==='reddit'?REDDIT_FIRST_SOURCE_TIMEOUT_MS:14000):0;
+    if(platform==='instagram'&&index>0) {
+      const video=status!=='size'&&(evidence.video||expectsVideo(platform,source));
+      // Prefer two direct requests when there is room for both backups.
+      // A /p/ share can also gain video evidence from Embeds.now itself.
+      if(index===1&&video&&hasRoom(5)&&await fxAvailable()) {
+        providers=['mbed','fx','embeds'];
+        const remaining=DOWNLOAD_TIMEOUT_MS-(Date.now()-started);
+        startupMs=Math.min(INSTAGRAM_BACKUP_START_MS,Math.max(1,Math.floor(remaining/2)));
+      } else if(providers[index]==='fx'&&(!video||!hasRoom(2)||!await fxAvailable()))break;
+      if(deadline.aborted)break;
     }
-    // Leave time for backups without extending the original deadline.
-    const first=providers.length>1&&provider===providers[0];
     const early=new AbortController();
-    const firstTimeout=platform==='reddit'?REDDIT_FIRST_SOURCE_TIMEOUT_MS:14000;
-    const timer=first?setTimeout(()=>early.abort(),firstTimeout):null;
-    const abort=first?AbortSignal.any([deadline,early.signal]):deadline;
+    const timer=startupMs?setTimeout(()=>early.abort(),startupMs):null;
+    const abort=startupMs?AbortSignal.any([deadline,early.signal]):deadline;
     try {
-      const result=await download(source,platform,provider,net,abort,slots,evidence);
+      const result=await download(source,platform,providers[index],net,abort,slots,evidence,hasRoom);
       if(result.files||result.status==='protected')return result;
       if(result.status!=='source')status=result.status;
     } catch {
@@ -580,15 +608,16 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
         const slots=MAX_FILES-listing.objects.length+(expired?1:0);
         await onDownload?.();
         const evidence={video:!!link.videoExpected};
-        const allowInstagramRecovery=async()=>{
-          // Reserve two fetches for the card and file, plus twelve for Telegram
-          // delivery, recovery and cleanup on a busy multi-link update.
-          const budget=ctx.budget;
-          if(budget&&budget.limits.fetches-budget.fetches<14)return false;
-          const current=health??await store.health();
-          return !quarantined(current.instagram?.fx);
+        // Reuse the health snapshot on normal posts and load it at most once on retry.
+        let fxReady;
+        const fxAvailable=async()=>{
+          if(fxReady===undefined) {
+            try {fxReady=!quarantined((health??await store.health()).instagram?.fx);}
+            catch {fxReady=false;}
+          }
+          return fxReady;
         };
-        const media=await acquire(source,link.platform,net,slots,fallback,evidence,allowInstagramRecovery);
+        const media=await acquire(source,link.platform,net,slots,fallback,evidence,ctx.budget,fxAvailable);
         if(evidence.video)link.videoExpected=true;
         if(!media.files)return unavailable(media.status);
         const expires=now+RETENTION;
