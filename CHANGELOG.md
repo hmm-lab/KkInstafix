@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Show the expiry time and a download button for each file on a phone-friendly saved media page.
+
 ### Fixed
 
 - Recognise Reddit post links without a subreddit and keep video posters out of photo delivery when a video source is missing.

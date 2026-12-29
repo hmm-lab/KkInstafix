@@ -1,5 +1,6 @@
 import {expectsVideo,isTikTokVideoHost,openGraph,prefix,usableMetadata} from './health.js';
 import {fixedFor,trim,escapeHTML} from './links.js';
+import {savedPage} from './saved-page.js';
 import {hash,hex,readBounded} from './security.js';
 
 const MAX_IMAGE_BYTES=12*1024*1024;
@@ -538,18 +539,11 @@ export async function serveSavedMedia(request,env) {
     if(object?.customMetadata?.expires!==expires||!MEDIA_TYPES.has(type))return notFound();
     const headers={'Cache-Control':`public, max-age=${Math.min(300,seconds)}`,'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'};
     if(!file) {
-      const media=escapeHTML(new URL(url.pathname+'/file',env.WEBHOOK_URL).href);
-      const video=type==='video/mp4';
-      const context=decodeContext(object.customMetadata.context);
-      const title=escapeHTML(context?.title||(video?'Saved video':'Saved image'));
-      const description=escapeHTML(context?.description??'');
-      const descriptionTag=description?`<meta property="og:description" content="${description}">`:'';
-      const meta=video?`<meta property="og:video" content="${media}"><meta property="og:video:type" content="video/mp4">`:`<meta property="og:image" content="${media}">`;
+      const media=new URL(url.pathname+'/file',env.WEBHOOK_URL).href;
       const album=request.method==='GET'?await Promise.all(albumKeys(object).map(async child=>
-        escapeHTML(await signedUrl({origin:env.WEBHOOK_URL},child,expires,cryptoKey)+'/file'))):[];
-      const player=video?`<video controls playsinline src="${media}"></video>`:
-        [media,...album].map((url,index)=>`<p><img src="${url}" alt="Saved image ${index+1}" width="720"></p>`).join('');
-      return new Response(request.method==='HEAD'?null:`<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><meta property="og:title" content="${title}">${descriptionTag}${meta}</head><body><h1>${title}</h1>${description?`<p>${description}</p>`:''}${player}</body></html>`,{headers:{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'none'; media-src 'self'; img-src 'self'; frame-ancestors 'none'"}});
+        await signedUrl({origin:env.WEBHOOK_URL},child,expires,cryptoKey)+'/file')):[];
+      return savedPage({head:request.method==='HEAD',headers,media,album,video:type==='video/mp4',expires,
+        context:decodeContext(object.customMetadata.context)});
     }
     const partial=!head&&range&&object.range;
     if(partial)headers['Content-Range']=`bytes ${partial.offset}-${partial.offset+partial.length-1}/${object.size}`;

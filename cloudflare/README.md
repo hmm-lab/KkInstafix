@@ -151,6 +151,10 @@ acquisition may try two sources within 26 seconds for Instagram, Facebook and
 TikTok videos. The first source gets up to 14 seconds to supply headers.
 `/status` reports a five-minute cached R2 usage snapshot. Signed URLs
 expire with the file and can be used by anyone who has the link until then.
+The saved page fits phone screens, shows the expiry time in UTC and offers
+a download for each file. It reuses the same signed URLs, loads later album
+images lazily and runs without scripts, external fonts or third-party assets.
+Files downloaded to a device remain there after the link expires.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding
 saved file expires. A definitive rejection of a cached ID permits a fresh
