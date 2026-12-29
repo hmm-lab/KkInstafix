@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Miniflare} from 'miniflare';
-import {savedMediaCaption} from '../src/saved-media.js';
+import {preferSavedMedia,savedMediaCaption,serveSavedMedia} from '../src/saved-media.js';
 
 const secret='webhook-test-secret',origin='https://bot.example';
 const setupKey='saved-media-test-setup-key-with-entropy';
@@ -96,7 +96,8 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   assert.match(page,/property="og:video".*<video controls/s);
   assert.match(page,/name="viewport" content="width=device-width/);
   assert.match(page,/preload="metadata"/);
-  assert.ok(page.includes('download href="'+saved.href+'/file"'));
+  assert.ok(page.includes('download href="'+saved.href+'/file?download=1"'));
+  assert.ok(page.includes('preload="metadata" src="'+saved.href+'/file"'));
   assert.ok(page.includes('datetime="'+new Date(expires*1000).toISOString()+'">Expires '));
   const nonce=page.match(/<style nonce="([0-9a-f]{32})">/)[1];
   const policy=html.headers.get('Content-Security-Policy');
@@ -133,6 +134,128 @@ test('saves a complete video, serves ranges and prefers it on repost and repair 
   await post('/repair',-4640,{reply_to_message:{message_id:row.bot_msg_id}});
   assert.equal(downloads.length,0);
   assert.equal(methods.find(({method})=>method==='editMessageText').body.link_preview_options.url,saved.href);
+});
+
+test('download resumes and seeks return the requested bytes or the actual file size',async()=>{
+  await resetBurst();
+  mediaResponse=reelResponse;
+  let path;
+  try {path=new URL((await post('https://instagram.com/reel/ResumeVideo/',-681)).video).pathname;}
+  finally {mediaResponse=undefined;}
+  const download=path+'?download=1';
+  const head=await request(download,'HEAD');
+  assert.match(head.headers.get('content-disposition'),/^attachment; filename="KkInstafix-[a-f0-9]+\.mp4"$/);
+  const etag=head.headers.get('etag');
+  assert.match(etag,/^"[^"]+"$/);
+  const original=await request(path);
+  assert.equal(original.headers.get('content-disposition'),null);
+  assert.equal(original.headers.get('etag'),etag);
+  assert.deepEqual(new Uint8Array(await original.arrayBuffer()),video);
+  for(const [range,start,end] of [['Bytes=0-1',0,1],['bytes=9-',9,15],['bytes=12-99',12,15],['bytes=-4',12,15],['bytes=-99',0,15],
+    ['bytes=1-999999999999999999999',1,15],['bytes=-999999999999999999999',0,15]]) {
+    const part=await request(download,'GET',{Range:range,'If-Range':etag});
+    assert.equal(part.status,206,range);
+    assert.equal(part.headers.get('content-range'),'bytes '+start+'-'+end+'/16');
+    assert.equal(part.headers.get('content-length'),String(end-start+1));
+    assert.equal(part.headers.get('content-disposition'),head.headers.get('content-disposition'));
+    assert.deepEqual(new Uint8Array(await part.arrayBuffer()),video.slice(start,end+1));
+  }
+  for(const range of ['bytes=16-','bytes=99-100','bytes=10-4','bytes=-0','bytes=1-3,6-7','bytes=999999999999999999999-']) {
+    const bad=await request(path,'GET',{Range:range});
+    assert.equal(bad.status,416,range);
+    assert.equal(bad.headers.get('content-range'),'bytes */16');
+    assert.equal(bad.headers.get('cache-control'),'no-store');
+    assert.equal(await bad.text(),'');
+  }
+  for(const range of ['bytes=9-','bytes=20-','bytes=5-2']) {
+    const restart=await request(download,'GET',{Range:range,'If-Range':'"older-file"'});
+    assert.equal(restart.status,200);
+    assert.equal(restart.headers.get('content-range'),null);
+    assert.deepEqual(new Uint8Array(await restart.arrayBuffer()),video);
+  }
+  const metadata=await request(download,'HEAD',{Range:'bytes=90-'});
+  assert.equal(metadata.status,200);
+  assert.equal(metadata.headers.get('content-length'),'16');
+  assert.equal(await metadata.text(),'');
+  const page=await request(path.slice(0,-5),'GET',{Range:'bytes=9-2'});
+  assert.equal(page.status,200);
+  assert.equal(page.headers.get('etag'),null);
+  assert.match(page.headers.get('content-type'),/^text\/html/);
+});
+
+test('a refreshed copy uses its own bytes and validator without a metadata read per seek',async()=>{
+  const expires=String(Math.floor(Date.now()/1000)+1200);
+  const link={platform:'instagram',url:'https://instagram.com/reel/RefreshedFile/'};
+  const store=await mf.getR2Bucket('MEDIA_BUCKET');
+  let heads=0,gets=0;
+  const bucket={
+    head:key=>{heads++;return store.head(key);},
+    get:(key,options)=>{gets++;return store.get(key,options);},
+  };
+  const media={bucket,secret:'fixture',origin};
+  const env={MEDIA_BUCKET:bucket,CONFIG_KEY:media.secret,WEBHOOK_URL:origin+'/webhook'};
+  const key='daily/'+digest('ig:/reel/RefreshedFile');
+  const save=async(bytes,expiry)=>{
+    await store.put(key,bytes,{customMetadata:{expires:expiry},httpMetadata:{contentType:'video/mp4'}});
+    assert.ok(await preferSavedMedia(link,{media},{},null));
+    return link.savedMedia.url+'/file';
+  };
+  const seek=(url,headers={})=>serveSavedMedia(new Request(url,{headers:{Range:'bytes=-3',...headers}}),env);
+  const first=await save(video,expires);
+  heads=0;
+  const part=await seek(first);
+  assert.equal(part.status,206);
+  assert.deepEqual(new Uint8Array(await part.arrayBuffer()),video.slice(-3));
+  const validator=part.headers.get('etag');
+  assert.deepEqual([heads,gets],[0,1]);
+  const replacement=Uint8Array.of(1,2,3,4,5);
+  const fresh=await save(replacement,String(Number(expires)+1));
+  const next=await seek(fresh);
+  assert.equal(next.headers.get('content-range'),'bytes 2-4/5');
+  assert.notEqual(next.headers.get('etag'),validator);
+  assert.deepEqual(new Uint8Array(await next.arrayBuffer()),replacement.slice(-3));
+  const full=await seek(fresh,{'If-Range':validator});
+  assert.equal(full.status,200);
+  assert.deepEqual(new Uint8Array(await full.arrayBuffer()),replacement);
+  const old=await seek(first,{Range:'bytes=90-'});
+  assert.equal(old.status,404);
+  assert.equal(old.headers.get('content-range'),null);
+  await store.delete(key);
+  assert.equal((await seek(fresh)).status,404);
+});
+
+test('R2 range failures reveal size only for the same unexpired saved object',async()=>{
+  const expires=String(Math.floor(Date.now()/1000)+1200);
+  const object={size:16,customMetadata:{expires},httpMetadata:{contentType:'video/mp4'}};
+  const link={platform:'instagram',url:'https://instagram.com/reel/RangeFailure/'};
+  const bucket={head:async()=>object};
+  const media={bucket,secret:'fixture',origin};
+  assert.ok(await preferSavedMedia(link,{media},{},null));
+  const env={MEDIA_BUCKET:bucket,CONFIG_KEY:media.secret,WEBHOOK_URL:origin+'/webhook'};
+  const page=link.savedMedia.url;
+  const get=()=>serveSavedMedia(new Request(page+'/file',{headers:{Range:'bytes=90-'}}),env);
+  let heads=0;
+  bucket.head=async()=>{heads++;return object;};
+  bucket.get=async()=>{throw Error('get: The requested range cannot be satisfied (10039)');};
+  const response=await get();
+  assert.equal(response.status,416);
+  assert.equal(response.headers.get('content-range'),'bytes */16');
+  assert.equal(heads,1);
+  bucket.get=async()=>{throw Error('Temporary storage error while reading range');};
+  assert.equal((await get()).status,404);
+  assert.equal(heads,1);
+  bucket.get=async()=>{throw Error('range (10039)');};
+  bucket.head=async()=>({...object,customMetadata:{expires:String(Number(expires)+1)}});
+  const stale=await get();
+  assert.equal(stale.status,404);
+  assert.equal(stale.headers.get('content-range'),null);
+  const unavailable=await serveSavedMedia(new Request(page),env);
+  assert.equal(unavailable.status,404);
+  assert.equal(unavailable.headers.get('cache-control'),'no-store');
+  assert.equal(unavailable.headers.get('referrer-policy'),'no-referrer');
+  const body=await unavailable.text();
+  assert.match(body,/\/repair/);
+  assert.doesNotMatch(body,/<script|https?:\/\/|\/saved\//i);
 });
 
 test('saves a photo and skips thumbnail-only videos, redirects, oversized files and spoilers',async()=>{
@@ -552,7 +675,17 @@ test('valid Instagram carousels and Reddit galleries send up to four photos with
       const gallery=await page.text();
       assert.equal(gallery.match(/<img /g).length,4);
       assert.equal(gallery.match(/loading="lazy"/g).length,3);
-      assert.deepEqual([...gallery.matchAll(/<a download href="([^"]+)"/g)].map(match=>match[1]),album.media.map(m=>m.media));
+      const links=[...gallery.matchAll(/<a download href="([^"]+)"/g)].map(match=>match[1]);
+      assert.deepEqual(links,album.media.map(m=>m.media+'?download=1'));
+      const names=new Set();
+      for(const link of links) {
+        const url=new URL(link);
+        const file=await request(url.pathname+url.search,'HEAD');
+        const disposition=file.headers.get('content-disposition');
+        assert.match(disposition,/^attachment; filename="KkInstafix-[a-f0-9]+\.jpg"$/);
+        names.add(disposition);
+      }
+      assert.equal(names.size,links.length);
       const undo=await post('/undo',chat,{reply_to_message:{message_id:replies[2].message_id}});
       assert.match(undo.text,/Photos from today/);
       const repeated=await post(url,chat-10);

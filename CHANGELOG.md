@@ -8,12 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-29
+
 ### Added
 
 - Show the expiry time and a download button for each file on a phone-friendly saved media page.
 
 ### Fixed
 
+- Resume interrupted downloads and seek within saved videos. A changed file restarts from the beginning. Each downloaded photo or video has a distinct filename with the correct extension.
+- Cover resumed transfers, replaced and missing files, invalid ranges, and album downloads in the Worker tests.
 - Recognise Reddit post links without a subreddit and keep video posters out of photo delivery when a video source is missing.
 - Stream single photos up to 10 MB and retry a rejected Telegram file URL once with the saved bytes. Keep the original on malformed responses or incomplete album confirmations.
 - Keep **Retry video** available after Telegram rejects a saved video attachment.
