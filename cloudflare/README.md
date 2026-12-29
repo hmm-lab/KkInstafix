@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.1
+- Release: 2.5.2
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -127,7 +127,11 @@ preview. The saver skips spoiler links, unknown hosts and unapproved redirects. 
 comment links and text-only posts keep their normal previews. Reddit video
 downloads try vxReddit first and use RedditEZ when the primary source fails
 and provider fallback is enabled. Both attempts share the 22-second deadline.
-The resolved `/comments/<id>` link from `redd.it` and the full subreddit post
+The Worker maps simple `redd.it/<id>` links directly to `www.reddit.com/comments/<id>`
+without a redirect request. This covers five to eight lowercase letters or
+digits with at least one digit, an optional trailing slash and optional
+tracking parameters. Other paths, fragments and functional queries keep
+the existing redirect checks. The short link and full subreddit post
 reuse one saved file. If the provider declares a video but supplies only a
 poster, the bot keeps looking for the video. A failed attempt offers **Retry
 video**. Regular photo posts and galleries keep their image delivery.
@@ -166,8 +170,8 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-For a rollback of 2.5.1, restore the preceding Worker version (2.5.0,
-build `ccd0b85`) and verify its build and saved-media binding at `/health`.
+For a rollback of 2.5.2, restore the preceding Worker version (2.5.1,
+build `7271659`) and verify its build and saved-media binding at `/health`.
 There is no data migration. Existing signed links remain valid until expiry.
 
 Telegram file IDs from confirmed uploads are reused until the corresponding

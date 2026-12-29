@@ -505,10 +505,10 @@ test('Reddit video cards with only a poster use the second source or keep Retry 
         const alias=await post('https://www.reddit.com/comments/poster0/',-693);
         assert.equal(alias.video,sent.video);
         assert.deepEqual(downloads,[]);
-        mediaResponse=()=>new Response(null,{status:301,headers:{Location:'https://www.reddit.com/comments/poster0'}});
+        mediaResponse=()=>new Response(null,{status:503});
         const short=await post('https://redd.it/poster0',-694);
         assert.equal(short.video,sent.video);
-        assert.deepEqual(downloads,['https://redd.it/poster0']);
+        assert.deepEqual(downloads,[]);
       } else {
         assert.match(sent.text,/thumbnail/);
         assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
@@ -516,6 +516,36 @@ test('Reddit video cards with only a poster use the second source or keep Retry 
       }
     } finally {mediaResponse=undefined;}
   }
+});
+
+test('a short Reddit post delivers video during a redirect outage, reuses it inline and keeps undo',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  const chat=-695,raw='https://redd.it/1ab2cde?share_id=secret';
+  const relay='https://vxreddit.com/redditvideo.mp4?'+new URLSearchParams({
+    video_url:'https://v.redd.it/sample/CMAF_720.m3u8',audio_url:'https://v.redd.it/sample/CMAF_AUDIO_128.m3u8',
+  });
+  const preview='https://vxreddit.com/comments/1ab2cde/';
+  const render='https://renders.vxreddit.com/sample.mp4';
+  mediaResponse=u=>u.href===preview?card('og:video',relay):u.href===render?file(video,'video/mp4'):new Response(null,{status:503});
+  try {
+    const sent=await post(raw,chat);
+    assert.equal(sent?.supports_streaming,true);
+    assert.ok(sent.caption.includes('https://www.reddit.com/comments/1ab2cde'));
+    assert.doesNotMatch(sent.caption,/secret/);
+    assert.deepEqual(downloads,[preview,render]);
+    const botId=methods.find(m=>m.method==='sendVideo').result.message_id;
+    downloads.length=0;
+    const full=await post('https://www.reddit.com/r/example/comments/1ab2cde/post/',chat-1);
+    assert.equal(full.video,sent.video);
+    const inline=await webhook({update_id:++id,inline_query:{id:'reddit-id',from:{id:45},query:raw}});
+    assert.equal(inline.status,200);
+    const first=methods.find(m=>m.method==='answerInlineQuery').body.results[0].input_message_content;
+    assert.equal(first.link_preview_options.url+'/file',sent.video);
+    assert.equal(first.message_text,'https://www.reddit.com/comments/1ab2cde');
+    assert.equal((await post('/undo',chat,{reply_to_message:{message_id:botId}})).text,raw);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
 });
 
 test('RedditEZ can return a packaged video, with no redirect outside the Reddit media host',async()=>{

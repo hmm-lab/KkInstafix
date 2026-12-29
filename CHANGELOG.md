@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-12-29
+
+### Fixed
+
+- Recognise common `redd.it` post IDs without waiting for a redirect. Short shares now use the same saved media as full posts during shortener outages. The original link is still available through `/undo`.
+
 ## [2.5.1] - 2026-12-29
 
 ### Added

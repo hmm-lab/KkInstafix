@@ -145,6 +145,13 @@ export function duplicateDestination(link) {
 
 function canonical(raw) {
   const u = new URL(raw), h = hostOf(u);
+  // A bare redd.it post code is the post ID. Avoid the shortener timeout
+  // without guessing named routes, media hosts or opaque /r/.../s/ shares.
+  if(u.hostname==='redd.it'&&!u.port&&!u.hash) {
+    const id=u.pathname.match(/^\/([a-z0-9]{5,8})\/?$/)?.[1];
+    if(id&&/\d/.test(id)&&(!u.search||!new URL(stripTracking(raw,'reddit')).search))
+      return 'https://www.reddit.com/comments/'+id;
+  }
   const match = ['youtu.be','koutu.be'].includes(h) ? /^\/([\w-]+)/.exec(u.pathname) :
     ['youtube.com','m.youtube.com','music.youtube.com'].includes(h) ? /^\/(?:shorts|live)\/([^/?#]+)/i.exec(u.pathname) : null;
   if (match) {

@@ -6,7 +6,7 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Cloudflare release: **2.5.1** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.2** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
@@ -28,7 +28,7 @@ Cloudflare 2.5.0 adds native TikTok video, Instagram and Reddit albums, and a se
 - Posts supported saved media directly in Telegram when a message has one link and its text fits the attachment caption. The Worker supports videos up to 40 MiB, single photos up to 10 MB and albums of up to four photos. New Cloudflare copies expire after 24 hours.
 - If Telegram reports that it could not fetch the file URL, the Worker can upload the saved file directly. **Retry video** can turn the fallback message into a playable video without reposting the link.
 - **Open saved copy** shows a mobile player or photo gallery and the UTC expiry time. **Download** gives each file its own name. Browsers that support resuming can continue an interrupted download while the copy is available.
-- Includes supported Reddit media from full post links and resolved `redd.it` shares. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.
+- Includes supported Reddit media from full post links and short `redd.it` shares. The Worker can open common post IDs even when the shortener times out. A video poster alone keeps the clip eligible for recovery. Saved previews add a short excerpt from the post. Sender-written captions and hashtags are preserved.
 - Shows a temporary Telegram reply while a supported media preview takes longer than a few seconds.
 - No-account providers (🌐): choose a privacy-friendly frontend for the clickable link while still getting a rich Telegram preview from the embed provider.
 - The single Retry button shows the current provider and its position, keeps cycling, and coalesces rapid taps. Multi-link posts let the original sender or a chat admin select the preview.
@@ -196,7 +196,7 @@ If any host is down, switch it with `/setprovider` or turn the platform off with
 The bot automatically follows redirects for short/mobile share URLs before applying the provider swap:
 
 - `vm.tiktok.com/...` and `vt.tiktok.com/...` → expanded to full `tiktok.com/@user/video/ID`
-- `redd.it/...` → expanded to full `reddit.com/r/sub/comments/...`
+- `redd.it/<post-id>` → the Worker recognises simple post IDs locally and uses `www.reddit.com/comments/<post-id>`. Other short links still follow redirects.
 - `reddit.com/r/<sub>/s/<id>` → Reddit share links, expanded to the full post URL
 - `tiktok.com/t/<id>` → TikTok share links, expanded to the full video URL
 - `b23.tv/...` → expanded to full `bilibili.com/video/...`
