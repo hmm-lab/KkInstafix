@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.8
+- Release: 2.5.9
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -138,14 +138,26 @@ Worker skips the HTML card and checks the MP4 directly. A Reel or single
 video with no usable address still requires a video on the card or backup.
 The original link and saved file keys stay unchanged.
 
-If mBedFX and Embeds.now cannot supply a known Instagram video, the Worker
-can try FxInstagram. The card must point to the matching shortcode at
-`https://fxinstagram.com/video/<shortcode>.mp4`. The Worker rejects redirects
-and URLs with credentials, extra parameters or a different host. It checks the
-file type, MP4 header and size before saving. Photos and unidentified posts
-skip this step. A chat can disable the extra attempt with provider fallback.
-The Worker also skips this source during its cooldown or when fewer than 14
-outbound requests remain. The card and file use at most two of those requests.
+When mBedFX cannot supply a Reel or a confirmed video, the Worker tries
+FxInstagram first if it is off cooldown and at least 17 outbound requests
+remain. That leaves two for FxInstagram, three for Embeds.now and twelve
+for Telegram delivery and cleanup. FxInstagram must link directly to
+`https://fxinstagram.com/video/<shortcode>.mp4` for the same post. Its card
+and the start of the file get at most ten seconds and at most half the
+remaining download time when Embeds.now is still available. Once the MP4
+header is accepted, the transfer can use the rest of the shared deadline.
+
+For an unidentified post or a smaller request budget, Embeds.now goes first
+after mBedFX. If a provider identifies a video, FxInstagram remains an option
+with at least 14 requests left and no active cooldown. Turning off provider
+fallback disables both backups. Preview choices stay unchanged.
+
+For the matching `https://embeds.now/media/ig/<shortcode>/1.mp4` only,
+the Worker can follow one HTTP 302 redirect to a recognised HTTPS MP4 path
+on Instagram's media servers. The Worker allows this extra request only
+when at least twelve requests will remain afterwards. It rejects unrelated hosts, credentials, custom
+ports, fragments and further redirects. The usual MP4 header, type and size
+checks apply. The temporary CDN URL stays out of Telegram and saved metadata.
 
 Instagram and Reddit photo albums include up to four images from the first
 four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
@@ -211,9 +223,10 @@ before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
 
-To roll back Instagram recovery, restore Worker 2.5.7 (build `9833a94`) and
-verify the build and saved-media binding at `/health`. Existing saved copies
-remain usable and no database changes are needed.
+To roll back the Instagram backup order and redirect support, restore
+Worker 2.5.8 (build `688b663`) and verify the build and saved-media binding
+at `/health`. Existing saved copies remain usable and no database changes
+are needed.
 
 To roll back the confirmation change, restore Worker 2.5.6 (build `e6baa5f`)
 and verify its build and saved-media binding at `/health`. No migration is

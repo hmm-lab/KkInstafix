@@ -295,12 +295,12 @@ test('saves a photo and skips thumbnail-only videos, redirects, oversized files 
   assert.equal(thumbnail.link_preview_options.url,'https://ig.embeds.now/reel/Thumbnail/');
   assert.match(thumbnail.text,/only returned a thumbnail/);
   assert.equal(thumbnail.reply_markup.inline_keyboard[0][0].text,'Retry video');
-  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','ig.embeds.now','fxinstagram.com']);
+  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','fxinstagram.com','ig.embeds.now']);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/redirect.mp4'):
     new Response(null,{status:302,headers:{Location:'https://unapproved.example/test.mp4'}});
   await post('https://instagram.com/reel/Redirect/',-461);
-  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','mbedfx.app','ig.embeds.now','fxinstagram.com']);
+  assert.deepEqual(downloads.map(url=>new URL(url).hostname),['mbedfx.app','mbedfx.app','fxinstagram.com','ig.embeds.now']);
   await reset();downloads.length=0;
   mediaResponse=u=>u.pathname.startsWith('/ig/')?card('og:video','https://mbedfx.app/_media/oversized.mp4'):
     file(video,'video/mp4',40*1024*1024+1);
@@ -791,13 +791,13 @@ test('bounded fallback delivers real video after a thumbnail on Instagram or Fac
     const sent=await post('Worth a watch https://'+platform+'.com'+path,chat);
     assert.match(sent.caption,/Worth a watch/);
     assert.equal(sent.supports_streaming,true);
-    assert.equal(downloads.length,3);
+    assert.equal(downloads.length,platform==='instagram'?4:3);
     assert.equal(downloads.at(-1),'https://embeds.now'+media);
   }
   mediaResponse=undefined;
 });
 
-test('Instagram recovers a Reel or a video shared as a post when both usual sources fail',async()=>{
+test('Instagram tries the direct backup first for Reels and posts identified as videos',async()=>{
   try {
     for(const [index,route] of ['reel','p'].entries()){
       await resetBurst();
@@ -813,9 +813,9 @@ test('Instagram recovers a Reel or a video shared as a post when both usual sour
         return card('og:video',clip);
       };
       const sent=await post('Watch this '+source+'?igsh=private',-820-index);
-      assert.deepEqual(downloads.slice(-3),[source.replace('instagram.com','ig.embeds.now'),
-        source.replace('instagram.com','fxinstagram.com'),clip]);
-      assert.equal(downloads.length,route==='reel'?4:5);
+      assert.deepEqual(downloads.slice(-2),[source.replace('instagram.com','fxinstagram.com'),clip]);
+      assert.equal(downloads.length,route==='reel'?3:4);
+      assert.ok(!downloads.some(u=>new URL(u).hostname==='ig.embeds.now'));
       assert.ok(sent.supports_streaming);
       assert.match(sent.caption,/Example post/);
       assert.ok(sent.caption.includes(source)&&!sent.caption.includes('private'));
@@ -847,12 +847,84 @@ test('Instagram recovery refuses mismatched clips, arbitrary hosts, redirects an
       };
       const sent=await post('https://instagram.com/reel/'+code+'/',-830-index);
       assert.equal(downloads.length,supplied===clip?4:3,variant);
-      assert.equal(new URL(downloads[2]).hostname,'fxinstagram.com');
-      if(supplied===clip)assert.equal(downloads[3],clip);
+      assert.equal(new URL(downloads[1]).hostname,'fxinstagram.com');
+      if(supplied===clip)assert.equal(downloads[2],clip);
+      assert.equal(new URL(downloads.at(-1)).hostname,'ig.embeds.now');
       assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
       assert.ok(!methods.some(m=>m.method==='sendVideo'||m.method==='sendPhoto'));
       assert.equal(await (await mf.getR2Bucket('MEDIA_BUCKET')).head('daily/'+digest('ig:/reel/'+code)),null);
     }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Instagram accepts one matched Embeds.now redirect after both direct sources fail',async()=>{
+  try {
+    for(const [i,host] of ['scontent-lhr11-1.cdninstagram.com','scontent.cdninstagram.com'].entries()){
+      await resetBurst();
+      downloads.length=0;
+      const code='CdnVideo'+i;
+      const path='https://embeds.now/media/ig/'+code+'/1.mp4';
+      const location='https://'+host+'/o1/v/t'+(i?16:2)+'/f2/m86/clip_example-1.mp4?oh=signed&oe=123';
+      mediaResponse=u=>{
+        if(u.hostname==='ig.embeds.now')return card('og:video',path);
+        if(u.href===path)return new Response(null,{status:302,headers:{location}});
+        if(u.href===location)return file(video,'video/mp4');
+        return new Response(null,{status:503});
+      };
+      const sent=await post('Look https://instagram.com/reel/'+code+'/',-850-i);
+      assert.equal(sent.supports_streaming,true);
+      assert.deepEqual(downloads.map(u=>new URL(u).hostname),['mbedfx.app','fxinstagram.com','ig.embeds.now','embeds.now',host]);
+      assert.equal(downloads.at(-1),location);
+      assert.equal(methods.filter(m=>m.method==='sendVideo').length,1);
+      assert.ok(!JSON.stringify(methods).includes('signed'));
+      assert.deepEqual(new Uint8Array(await (await request(new URL(sent.video).pathname)).arrayBuffer()),video);
+      downloads.length=0;
+      assert.equal((await post('https://instagram.com/reel/'+code+'/',-852-i)).video,sent.video);
+      assert.deepEqual(downloads,[]);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Instagram rejects unmatched redirect sources, unapproved destinations and second hops',async()=>{
+  const base='https://scontent-ord5-1.cdninstagram.com/o1/v/t2/f2/m82/clip.mp4?oh=token';
+  const variants={http:base.replace('https','http'),host:base.replace('.com/','.com.example/'),
+    port:base.replace('.com/','.com:8443/'),credentials:base.replace('https://','https://a@'),
+    path:base.replace('/o1/','/other/'),image:base.replace('.mp4','.jpg'),fragment:base+'#part',
+    index:base,query:base,primary:base,chain:base,poster:base};
+  try {
+    for(const [i,[kind,location]] of Object.entries(variants).entries()) {
+      await resetBurst();
+      downloads.length=0;
+      const code='CdnRejected'+i;
+      const path='https://embeds.now/media/ig/'+code+'/'+(kind==='index'?'2.mp4':'1.mp4')+(kind==='query'?'?other=1':'');
+      mediaResponse=u=>{
+        if(u.hostname===(kind==='primary'?'mbedfx.app':'ig.embeds.now'))return card('og:video',path);
+        if(u.href===path)return new Response(null,{status:302,headers:{location}});
+        if(u.href===location)return kind==='chain'?new Response(null,{status:302,headers:{location:base+'2'}}):file(image,'video/mp4');
+        return new Response(null,{status:503});
+      };
+      const sent=await post('https://instagram.com/reel/'+code+'/',-860-i);
+      assert.ok(downloads.includes(path),kind);
+      assert.deepEqual(downloads.filter(u=>new URL(u).hostname.includes('cdninstagram')),['chain','poster'].includes(kind)?[location]:[],kind);
+      assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'),kind);
+      assert.ok(!methods.some(m=>['sendVideo','sendPhoto'].includes(m.method)),kind);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Instagram keeps the direct fallback when only the second provider identifies a video',async()=>{
+  await resetBurst();
+  downloads.length=0;
+  const clip='https://fxinstagram.com/video/LateEvidence.mp4';
+  mediaResponse=u=>{
+    if(u.hostname==='ig.embeds.now')return card('og:video','https://embeds.now/media/ig/LateEvidence/1.mp4');
+    if(u.hostname==='fxinstagram.com')return u.href===clip?file(video,'video/mp4'):card('og:video',clip);
+    return new Response(null,{status:503});
+  };
+  try {
+    const sent=await post('https://instagram.com/p/LateEvidence/',-880);
+    assert.equal(sent.supports_streaming,true);
+    assert.deepEqual(downloads.slice(-4).map(u=>new URL(u).hostname),['ig.embeds.now','embeds.now','fxinstagram.com','fxinstagram.com']);
   } finally {mediaResponse=undefined;await resetBurst();}
 });
 
@@ -883,7 +955,7 @@ test('Instagram recovery stays off for an unknown post, disabled fallback and a 
 test('Instagram recovery reserves delivery requests and checks provider health on retry',async()=>{
   const stamp=Math.floor(Date.now()/1000);
   const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
-  for(const [remaining,cooldown,attempt] of [[13,0,false],[14,3600,false],[14,-1,true]]) {
+  for(const [remaining,cooldown,attempt] of [[13,0,false],[14,3600,false],[14,-1,true],[18,3600,false],[18,-1,true]]) {
     const seen=[],budget=new InvocationBudget();
     budget.fetches=budget.limits.fetches-remaining-2;
     const net=budget.network(async url=>{
@@ -897,7 +969,53 @@ test('Instagram recovery reserves delivery requests and checks provider health o
     assert.equal(await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true}),false);
     assert.equal(link.mediaStatus,'source');
     assert.equal(reads,remaining<14?0:1);
-    assert.deepEqual(seen,['mbedfx.app','ig.embeds.now',...(attempt?['fxinstagram.com']:[])]);
+    const backups=['ig.embeds.now',...(attempt?['fxinstagram.com']:[])];
+    assert.deepEqual(seen,['mbedfx.app',...(remaining===18?backups.reverse():backups)]);
+  }
+});
+
+test('a stalled direct backup leaves time for the last source within the shared deadline',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{}};
+  for(const [firstMs,backupMs] of [[100,10000],[13000,6500]]) {
+    const seen=[];
+    const net=async(url,{signal})=>{
+      const host=new URL(url).hostname;
+      if(host==='mbedfx.app')t.mock.timers.tick(firstMs);
+      if(host==='fxinstagram.com') {
+        t.mock.timers.tick(backupMs-1);
+        seen.push(['before cutoff',signal.aborted]);
+        t.mock.timers.tick(1);
+      }
+      seen.push([host,signal.aborted]);
+      if(signal.aborted)throw signal.reason;
+      return new Response(null,{status:503});
+    };
+    const link={platform:'instagram',url:'https://instagram.com/reel/Stalled/'};
+    await preferSavedMedia(link,{media:{bucket,secret,origin}},store,net,{save:true,health:{}});
+    assert.deepEqual(seen,[['mbedfx.app',false],['before cutoff',false],['fxinstagram.com',true],['ig.embeds.now',false]]);
+    assert.equal(link.mediaStatus,'timeout');
+  }
+});
+
+test('the Instagram CDN hop cannot consume the Telegram delivery reserve',async()=>{
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{}};
+  for(const remaining of [12,13]){
+    const budget=new InvocationBudget(),seen=[];
+    budget.fetches=budget.limits.fetches-remaining-3;
+    const net=budget.network(async url=>{
+      const host=new URL(url).hostname;
+      seen.push(host);
+      if(host==='ig.embeds.now')return card('og:video','https://embeds.now/media/ig/Reserve/1.mp4');
+      if(host==='embeds.now')return new Response(null,{status:302,headers:{Location:'https://scontent.cdninstagram.com/o1/v/t2/f2/m82/file.mp4'}});
+      return new Response(null,{status:503});
+    });
+    const link={platform:'instagram',url:'https://instagram.com/reel/Reserve/'};
+    await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true,health:{}});
+    assert.equal(budget.limits.fetches-budget.fetches,12);
+    assert.deepEqual(seen,['mbedfx.app','ig.embeds.now','embeds.now',...(remaining===13?['scontent.cdninstagram.com']:[])]);
   }
 });
 
