@@ -1,6 +1,7 @@
 import {InvocationBudget,BudgetedDB,BudgetError} from './budget.js';
 import {JsonCache} from './cache.js';
 import {VERSION} from './version.js';
+import {EMBED_HOSTS} from './embeds.js';
 import {PROVIDERS,PROVIDER_REVISION} from './config.js';
 import {urls} from './links.js';
 import {Store} from './store.js';
@@ -189,7 +190,8 @@ export function createWorker(archive) {
       if(request.method==='GET'&&pathname==='/setup')return new Response(SETUP_HTML,{headers:{...headers,'Content-Type':'text/html;charset=utf-8'}});
       if(request.method==='GET'&&['/','/health'].includes(pathname))return json({
         service:'KkInstafix',version:VERSION,build:build(env),hosting:'Cloudflare Workers + D1',
-        ...(!archive?{mode:'automatic-official-links',approved_groups:approvedChats(env).length,saved_media:false,provider_options:0}:
+        ...(!archive?{mode:'automatic-official-links',approved_groups:approvedChats(env).length,saved_media:false,
+          external_previews:'opt-in',provider_options:Object.keys(EMBED_HOSTS).length}:
         {providers_updated:PROVIDER_REVISION,
         provider_options:Object.values(PROVIDERS).reduce((total,platform)=>total+Object.keys(platform.options).length,0),
         ...(env.MEDIA_BUCKET?{saved_media:true}:{})})});
