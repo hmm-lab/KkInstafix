@@ -29,8 +29,8 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
     }
     calls.push({host:url.hostname,method,data:await request.json()});
     if(method==='sendMessage'&&nextError) {
-      const error=nextError;
-      nextError=null;
+      const error=Array.isArray(nextError)?nextError.shift():nextError;
+      if(!Array.isArray(nextError)||!nextError.length)nextError=null;
       if(error==='unconfirmed')return new Response('Unknown result',{status:502});
       return Response.json({ok:false,error_code:400,description:error},{status:400});
     }
@@ -60,6 +60,14 @@ async function update(message,fields={}) {
   assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
   assert.ok(calls.length<=1);
   return calls[0]?.data;
+}
+function assertCompact(data,urls) {
+  assert.doesNotMatch(data.text,/https?:\/\//);
+  assert.deepEqual(data.entities?.map(e=>e.url),urls);
+  for(const e of data.entities) {
+    assert.equal(e.type,'text_link');
+    assert.match(data.text.slice(e.offset,e.offset+e.length),/^Open on [A-Za-z]+(?: \(\d+\))?$/);
+  }
 }
 const count=async table=>(await db.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n;
 before(async()=>{
@@ -140,12 +148,12 @@ test('pasting posts automatically returns official destinations and rich preview
     const chat=i%2?-101:-102;
     const message=msg('See this '+url+query+' today',chat,{message_thread_id:14});
     const r=await update(message);
-    assert.equal(r.text,url+keep);
+    assertCompact(r,[url+keep]);
     assert.equal(r.chat_id,chat);
     assert.equal(r.message_thread_id,14);
     assert.equal(r.reply_parameters.message_id,message.message_id);
     assert.equal(r.reply_parameters.allow_sending_without_reply,false);
-    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:richPreview(r.text)?.url??r.text,prefer_large_media:true});
+    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:richPreview(url+keep)?.url??url+keep,prefer_large_media:true,show_above_text:true});
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
     assert.equal(calls.length,1);
   }
@@ -159,11 +167,26 @@ test('automatic extraction handles UTF-16 captions, bare links, punctuation, dup
   const caption=prefix+a+' ('+b+')';
   const result=await update(msg(undefined,-101,{caption,photo:[{file_id:'do-not-download'}],
     caption_entities:[{type:'url',offset:prefix.length,length:a.length},{type:'url',offset:caption.indexOf(b),length:b.length}]}));
-  assert.equal(result.text,a+'\n'+b);
+  assertCompact(result,[a,b]);
+  assert.equal(result.text,'Open on X\nOpen on Instagram');
   assert.equal(result.link_preview_options.url,'https://fxtwitter.com/i/status/987');
   const r=await update(msg('('+a+'), '+a+'?s=1\n'+b.slice(8)+'?igsh=secret'));
-  assert.equal(r.text,a+'\n'+b);
+  assertCompact(r,[a,b]);
   assert.equal(await update(msg((a+' ').repeat(9))),undefined);
+});
+
+test('compact layout distinguishes multiple same-platform links and retains their exact destinations',async()=>{
+  const a='https://instagram.com/reel/Dgp27zQpqFh/';
+  const b='https://www.instagram.com/p/DKMv_h9o_Oj/?img_index=2';
+  const c='https://youtu.be/AbC123?t=44';
+  const r=await update(msg(a+' '+b+' '+c));
+  assertCompact(r,[a,b,c]);
+  assert.equal(r.text,'Open on Instagram (1)\nOpen on Instagram (2)\nOpen on YouTube');
+  assert.equal(r.link_preview_options.show_above_text,true);
+  assert.equal(r.link_preview_options.url,'https://fxinstagram.com/reel/Dgp27zQpqFh/');
+  const manual=await update(msg('/clean '+a+' '+b+' '+c));
+  assert.equal(manual.text,[a,b,c].join('\n'));
+  assert.equal(manual.entities,undefined);
 });
 
 test('automatic replies skip protected, embedded, forwarded and suppressed links before D1',async()=>{
@@ -191,8 +214,8 @@ test('opt-out is scoped to the sender and group, permits explicit cleaning and r
   assert.equal(await count('optout_users'),1);
   assert.equal(await update(msg(raw)),undefined);
   const skipped=seq;
-  assert.equal((await update(msg(raw,-101,{from:{id:46}}))).text,raw);
-  assert.equal((await update(msg(raw,-102))).text,raw);
+  assertCompact(await update(msg(raw,-101,{from:{id:46}})),[raw]);
+  assertCompact(await update(msg(raw,-102)),[raw]);
   assert.equal((await update(msg('/clean '+raw))).text,raw);
   await update(msg('/optin',-101,{from:{id:46}}));
   assert.equal(await update(msg(raw)),undefined);
@@ -201,7 +224,7 @@ test('opt-out is scoped to the sender and group, permits explicit cleaning and r
   calls.length=0;
   assert.equal((await (await hook({update_id:skipped,message:msg(raw)})).json()).duplicate,true);
   assert.equal(calls.length,0);
-  assert.equal((await update(msg(raw))).text,raw);
+  assertCompact(await update(msg(raw)),[raw]);
   await db.prepare('INSERT INTO blocked_users VALUES(-101,45)').run();
   assert.equal(await update(msg(raw)),undefined);
   await db.prepare('DELETE FROM blocked_users').run();
@@ -263,9 +286,9 @@ test('the first eligible destination uses just a post ID and optional media posi
   for(const [raw,want] of cases) {
     const message=msg(undefined,-102,{caption:'private note '+raw+' '+next,message_thread_id:16,from:{id:45,username:'TelegramName'}});
     const r=await update(message);
-    assert.equal(r.text,officialLink(raw)+'\n'+next);
+    assertCompact(r,[officialLink(raw),next]);
     assert.equal(r.message_thread_id,16);
-    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:want,prefer_large_media:true});
+    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:want,prefer_large_media:true,show_above_text:true});
     assert.doesNotMatch(want,/SomeAccount|SomeSub|SomeTitle|AnotherAuthor|tracking|TelegramName|private note/);
     assert.equal(calls.length,1);
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
@@ -318,7 +341,8 @@ test('only a confirmed preview rejection retries once using the official link',a
   const body={update_id:++seq,message:msg(raw)};
   assert.equal((await hook(body)).status,200);
   assert.deepEqual(calls.map(c=>c.data.link_preview_options.url),['https://fxinstagram.com/reel/C6bfaFzIqqR/',raw]);
-  assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'&&c.data.text===raw));
+  assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
+  for(const c of calls)assertCompact(c.data,[raw]);
   assert.equal((await (await hook(body)).json()).duplicate,true);
   assert.equal(calls.length,2);
   for(const reason of ['unconfirmed','Bad Request: message to be replied not found']) {
@@ -337,7 +361,7 @@ async function deliver(source,{change,sendError,deleteError}={}) {
   calls.length=0;
   replyReceipt=data=>{
     const sent={message_id:128,chat:source.chat,from:{id:765,is_bot:true},text:data.text,
-      message_thread_id:data.message_thread_id,reply_to_message:source};
+      message_thread_id:data.message_thread_id,entities:data.entities,reply_to_message:source};
     return change?change(sent):sent;
   };
   nextError=sendError;
@@ -358,7 +382,8 @@ test('only a confirmed automatic replacement removes the sender’s link-only me
       message_thread_id:7,is_topic_message:true,reply_to_message:{message_id:64,text:'parent'}});
     const {methods,state,body}=await deliver(source);
     assert.deepEqual(methods,['sendMessage','deleteMessage']);
-    assert.equal(calls[0].data.text,clean);
+    assertCompact(calls[0].data,[clean]);
+    assert.equal(calls[0].data.text,'Open on Instagram');
     assert.equal(calls[0].data.reply_parameters.message_id,source.message_id);
     assert.equal(calls[0].data.message_thread_id,7);
     assert.deepEqual(calls[1].data,{chat_id:chat,message_id:72});
@@ -369,7 +394,8 @@ test('only a confirmed automatic replacement removes the sender’s link-only me
   const second='https://youtu.be/Q1rA02?t=11';
   const multi=msg('  '+raw+'\n'+second+'  ', -101,{chat:{id:-101,type:'group'}});
   assert.deepEqual((await deliver(multi)).methods,['sendMessage','deleteMessage']);
-  assert.equal(calls[0].data.text,clean+'\n'+second);
+  assertCompact(calls[0].data,[clean,second]);
+  assert.equal(calls[0].data.text,'Open on Instagram\nOpen on YouTube');
   assert.deepEqual(calls[1].data,{chat_id:-101,message_id:11});
 });
 
@@ -404,7 +430,11 @@ test('preserves originals with any surrounding text, partial links, media, capti
 test('uncertain, mismatched and edited reply receipts cannot trigger deletion',async()=>{
   const source=msg('https://x.com/name/status/123');
   for(const fields of [{message_id:0},{message_id:source.message_id},{chat:{id:-102}},{from:{id:76,is_bot:true}},
-    {text:'partial'},{reply_to_message:undefined},{reply_to_message:{...source,text:source.text+' extra'}},
+    {text:'partial'},{entities:undefined},{entities:[]},
+    {entities:[{type:'text_link',url:'https://x.com/other/status/123',offset:0,length:9}]},
+    {entities:[{type:'text_link',url:source.text,offset:1,length:9}]},
+    {entities:[{type:'text_link',url:source.text,offset:0,length:8}]},
+    {entities:[{type:'url',url:source.text,offset:0,length:9}]},{reply_to_message:undefined},{reply_to_message:{...source,text:source.text+' extra'}},
     {reply_to_message:{...source,edit_date:1750000001}},{reply_to_message:{...source,photo:[{}]}},
     {reply_to_message:{...source,chat:{id:-102}}},{reply_to_message:{...source,from:{id:88}}},
     {reply_to_message:{...source,message_id:33}},{reply_to_message:{...source,date:1750000001}}]) {
@@ -439,6 +469,36 @@ test('rich and native fallback replies delete only after Telegram confirms a ful
   await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
+test('when rich and native previews are both rejected, send the official link once without a preview',async()=>{
+  const raw='https://www.instagram.com/reel/Dgp27zQpqFh/';
+  const error='Bad Request: WEBPAGE_CURL_FAILED';
+  const {methods,state,body}=await deliver(msg(raw),{sendError:[error,error]});
+  assert.deepEqual(methods,['sendMessage','sendMessage','sendMessage']);
+  assert.deepEqual(calls.map(c=>c.data.link_preview_options),[
+    {is_disabled:false,url:'https://fxinstagram.com/reel/Dgp27zQpqFh/',prefer_large_media:true,show_above_text:true},
+    {is_disabled:false,url:raw,prefer_large_media:true,show_above_text:true},{is_disabled:true}]);
+  assert.match(calls[2].data.text,/Preview unavailable/);
+  assertCompact(calls[2].data,[raw]);
+  assert.ok(calls[2].data.text.startsWith('Open on Instagram'));
+  assert.equal(state,'done');
+  assert.equal((await (await hook(body)).json()).duplicate,true);
+  assert.equal(calls.length,3);
+
+  // A native-only request gets the same recovery, without re-enabling third parties.
+  await update(msg('/embeds off'));
+  assert.deepEqual((await deliver(msg(raw),{sendError:error})).methods,['sendMessage','sendMessage']);
+  assert.deepEqual(calls[1].data.link_preview_options,{is_disabled:true});
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+  assert.deepEqual((await deliver(msg('/clean '+raw),{sendError:error})).methods,['sendMessage','sendMessage']);
+  assert.equal(calls[0].data.link_preview_options.url,raw);
+
+  // An uncertain second attempt cannot trigger a third send or source deletion.
+  assert.deepEqual((await deliver(msg(raw),{sendError:[error,'unconfirmed']})).methods,
+    ['sendMessage','sendMessage']);
+  // Telegram accepting the request does not establish whether its card renders.
+  assert.deepEqual((await deliver(msg(raw))).methods,['sendMessage','deleteMessage']);
+});
+
 test('Instagram share codes are resolved with one header-only request and the official share destination remains in the reply',async()=>{
   const canonical='https://www.instagram.com/reel/ReelSample9/?igsh=discard&avpt=discard';
   shareResponse=()=>new Response(null,{status:302,headers:{Location:canonical}});
@@ -448,7 +508,7 @@ test('Instagram share codes are resolved with one header-only request and the of
       const {methods,state,body}=await deliver(source);
       assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
       assert.equal(calls[0].url,'https://www.instagram.com'+path);
-      assert.equal(calls[1].data.text,'https://www.instagram.com'+path);
+      assertCompact(calls[1].data,['https://www.instagram.com'+path]);
       assert.equal(calls[1].data.link_preview_options.url,'https://fxinstagram.com/reel/ReelSample9/');
       assert.equal(state,'link_removed');
       assert.equal((await (await hook(body)).json()).duplicate,true);
@@ -459,7 +519,7 @@ test('Instagram share codes are resolved with one header-only request and the of
     assert.deepEqual((await deliver(msg(direct+' '+share))).methods,['sendMessage','deleteMessage']);
     assert.equal(calls[0].data.link_preview_options.url,'https://fxtwitter.com/i/status/123');
     assert.deepEqual((await deliver(msg(share+' '+direct))).methods,['HEAD','sendMessage','deleteMessage']);
-    assert.equal(calls[1].data.text,share+'\n'+direct);
+    assertCompact(calls[1].data,[share,direct]);
   } finally {shareResponse=undefined;}
 });
 
@@ -481,7 +541,7 @@ test('unresolved, denied or unsafe Instagram share redirects fall back without d
       shareResponse=()=>new Response(null,{status,headers:location?{Location:location}:{}});
       const {methods,state}=await deliver(msg(raw));
       assert.deepEqual(methods,['HEAD','sendMessage']);
-      assert.equal(calls[1].data.text,raw);
+      assertCompact(calls[1].data,[raw]);
       assert.equal(calls[1].data.link_preview_options.url,raw);
       assert.equal(state,'done');
     }
