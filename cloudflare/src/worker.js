@@ -18,6 +18,31 @@ const releaseNonce=/^[a-f0-9]{32}$/;
 const configured=env=>/^[a-f0-9]{64}$/i.test(env.CONFIG_KEY??'') &&
   /^[a-f0-9]{64}$/.test(env.ADMIN_HASH??'') && /^[A-Za-z0-9_-]{1,256}$/.test(env.WEBHOOK_SECRET??'') &&
   /^-?\d+$/.test(String(env.RELEASE_CHAT_ID??'')) && /^https:\/\//.test(env.WEBHOOK_URL??'');
+
+// A release operator can queue a single read-only Telegram check for the next
+// cleanup run. Record aggregate capabilities only, never raw Telegram responses.
+async function checkDelivery(store,env,stamp) {
+  const revision=build(env);
+  if(!/^[a-f0-9]{40}$/.test(revision))return;
+  const pending=await store.stmt('DELETE FROM release_checks WHERE nonce=? AND build=? AND ts>? RETURNING nonce',
+    'check-delivery:'+revision,revision,stamp-3600).first();
+  if(!pending)return;
+  let result='unavailable';
+  try {
+    const config=await store.stmt('SELECT token_cipher FROM runtime_config WHERE id=1 AND activated=1').first();
+    const tg=new TelegramClient(await unseal(config.token_cipher,env.CONFIG_KEY),env.REQUEST_FETCH);
+    const [me,info]=await Promise.all([tg.call('getMe'),tg.call('getWebhookInfo')]);
+    const webhook=info.url===env.WEBHOOK_URL&&(!info.allowed_updates?.length||info.allowed_updates.includes('message'));
+    const members=await Promise.all(approvedChats(env).map(chat_id=>
+      tg.call('getChatMember',{chat_id,user_id:me.id}).catch(()=>null)));
+    const admins=members.filter(m=>m?.status==='administrator').length;
+    const active=members.filter(m=>['member','administrator'].includes(m?.status)||
+      (m?.status==='restricted'&&m.is_member&&m.can_send_messages&&m.can_add_web_page_previews)).length;
+    result='webhook='+Number(webhook)+':active='+active+':admins='+admins+':privacyOff='+Number(!!me.can_read_all_group_messages);
+  } catch { /* Do not persist tokens, identifiers or API error descriptions. */ }
+  await store.stmt('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)','delivery:'+result,revision,stamp).run();
+}
+
 async function releaseCheck(msg,tg,store,env,ctx) {
   const [command,nonce,...extra]=(msg?.text??'').trim().split(/\s+/);
   if (command!=='/releasecheck' || !releaseNonce.test(nonce??'') || extra.length ||
@@ -58,7 +83,7 @@ async function activate(request,env,store,archive) {
 export function createWorker(archive) {
   const Telegram=archive?.Telegram??TelegramClient;
   const worker = {
-    async fetch(request,env,inspectedUpdate) {
+    async fetch(request,env,inspectedUpdate,automatic) {
       const url=new URL(request.url),store=new Store(env.DB,new JsonCache(caches.default,undefined,undefined,env.INVOCATION_BUDGET));
       if(request.method==='POST'&&url.pathname==='/setup') {
         if(!configured(env))return json({error:'Worker bindings are incomplete.'},503);
@@ -100,11 +125,13 @@ export function createWorker(archive) {
       }
       if(!Number.isSafeInteger(update?.update_id))return json({error:'Missing update ID'},400);
       const plain=update.message;
-      const command=archive?null:parseCommand(plain,env,config.username);
+      // Only commands need a second pass to check their addressed username.
+      const command=archive?null:automatic??parseCommand(plain,env,config.username);
       if(!archive&&!command)return json({ok:true});
       const quiet=archive&&plain?.chat?.id&&plain.from?.id&&typeof plain.text==='string'&&!plain.entities?.length&&
         !plain.text.trimStart().startsWith('/')&&!plain.message_auto_delete_timer_changed&&!plain.sticker&&!plain.animation&&!urls(plain.text).length;
-      const claim=await store.claimUpdate(update.update_id,now(),quiet?plain:null);
+      const claim=automatic?await store.claimAutomatic(update.update_id,now(),plain.chat.id,plain.from.id):
+        await store.claimUpdate(update.update_id,now(),quiet?plain:null);
       if(claim==='quiet')return json({ok:true});
       if(claim==='busy')return json({error:'Update is still processing'},503,{'Retry-After':'5'});
       if(claim==='duplicate')return json({ok:true,duplicate:true});
@@ -146,6 +173,7 @@ export function createWorker(archive) {
       const store=new Store(env.DB,new JsonCache(caches.default,undefined,undefined,env.INVOCATION_BUDGET));
       const stamp=now();
       await store.cleanup(stamp,!archive);
+      if(!archive)await checkDelivery(store,env,stamp);
       if(archive&&!(await archive.runHealthChecks(store,{stamp,net:env.REQUEST_FETCH??fetch,batchSize:2})).checked)return;
       if (releaseNonce.test(env.RELEASE_DRILL??'')) {
         await store.stmt('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)','cron:'+env.RELEASE_DRILL,build(env),stamp).run();
@@ -161,7 +189,7 @@ export function createWorker(archive) {
       if(request.method==='GET'&&pathname==='/setup')return new Response(SETUP_HTML,{headers:{...headers,'Content-Type':'text/html;charset=utf-8'}});
       if(request.method==='GET'&&['/','/health'].includes(pathname))return json({
         service:'KkInstafix',version:VERSION,build:build(env),hosting:'Cloudflare Workers + D1',
-        ...(!archive?{mode:'manual-official-links',approved_groups:approvedChats(env).length,saved_media:false,provider_options:0}:
+        ...(!archive?{mode:'automatic-official-links',approved_groups:approvedChats(env).length,saved_media:false,provider_options:0}:
         {providers_updated:PROVIDER_REVISION,
         provider_options:Object.values(PROVIDERS).reduce((total,platform)=>total+Object.keys(platform.options).length,0),
         ...(env.MEDIA_BUCKET?{saved_media:true}:{})})});
@@ -182,13 +210,15 @@ export function createWorker(archive) {
           return json({error:'Not found'},404);
         }
       }
-      // Do not admit ordinary messages, edits, callbacks or strangers to D1.
-      let inspectedUpdate;
+      // Discard unrelated messages, edits, callbacks and unapproved groups before D1.
+      let inspectedUpdate,automatic;
       if(!archive&&pathname==='/webhook'&&protectedRequest) {
         try {inspectedUpdate=JSON.parse(new TextDecoder().decode(await readBounded(request.body)));}
         catch {return json({error:'Invalid update'},400);}
         if(!Number.isSafeInteger(inspectedUpdate?.update_id))return json({error:'Missing update ID'},400);
-        if(!parseCommand(inspectedUpdate.message,env))return json({ok:true});
+        const parsed=parseCommand(inspectedUpdate.message,env);
+        if(!parsed)return json({ok:true});
+        if(parsed.name==='automatic')automatic=parsed;
       }
       const budget = new InvocationBudget();
       const db = new BudgetedDB(env.DB, budget);
@@ -212,7 +242,7 @@ export function createWorker(archive) {
       try {
         return await worker.fetch(request, {
           ...env, DB: db, INVOCATION_BUDGET: budget, REQUEST_FETCH: budget.network(archive?fetch:telegramOnly),
-        }, inspectedUpdate);
+        }, inspectedUpdate,automatic);
       }
       catch(error){if(error instanceof BudgetError)return json({error:'Free-tier request budget reached. Original messages are preserved.'},503,{'Retry-After':'60'});throw error;}
       finally {if(protectedRequest)try{await budget.persist(env.DB);}catch{console.error(JSON.stringify({event:'usage_accounting_unavailable'}));}}

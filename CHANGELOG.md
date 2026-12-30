@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-30
+
+### Changed
+
+- Restore automatic replies for supported links in messages and captions in approved groups. Leave originals intact and ask Telegram for a native preview of the first link.
+- Restore individual `/optout` and `/optin` preferences per group. Keep `/clean` available for explicit requests and explain the controls in the privacy notice.
+- Ignore hidden, protected, forwarded and preview-suppressed posts. Keep external providers, media storage and downloads disabled.
+- Add an optional one-time Telegram delivery check that reports aggregate capabilities without posting in a chat.
+
 ## [3.0.0] - 2026-12-30
 
 ### Changed
