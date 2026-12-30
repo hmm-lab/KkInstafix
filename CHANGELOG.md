@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-30
+
+### Changed
+
+- Enable supported third-party preview cards by default in approved groups while retaining official destination links and native fallback.
+- Save individual, group-scoped `/embeds off` preferences, preserve automatic reply opt-outs, and explain the new default in the help and privacy notice. Manual `/clean` continues to use native previews.
+- Existing link-only deletion safeguards and media-download restrictions remain unchanged.
+
 ## [3.3.0] - 2026-12-30
 
 ### Changed

@@ -72,7 +72,7 @@ test('deployed bundle excludes media senders, rejects saved URLs even with R2 an
   assert.equal(health.approved_groups,2);
   assert.equal(health.saved_media,false);
   assert.equal(health.provider_options,4);
-  assert.equal(health.external_previews,'opt-in');
+  assert.equal(health.external_previews,'default-on');
   assert.equal(health.remove_original,'confirmed-link-only');
   assert.doesNotMatch(JSON.stringify(health),/-101|-102/);
   for(const method of ['GET','HEAD'])assert.equal((await mf.dispatchFetch(origin+'/saved/daily/example/file',{method})).status,410);
@@ -114,7 +114,7 @@ test('ordinary conversation, unrelated groups, DMs, inline requests, former comm
     assert.deepEqual(approvedChats({ALLOWED_CHAT_IDS:ids}),[]);
 });
 
-test('pasting posts automatically returns the official destination in both groups without saving content',async()=>{
+test('pasting posts automatically returns official destinations and rich previews in both groups without saving content',async()=>{
   const samples=[
     ['https://www.instagram.com/reel/DgrnhZuxR28/','?igsh=abc',''],
     ['https://instagram.com/p/ABC/','?img_index=2&utm_source=abc','?img_index=2'],
@@ -135,7 +135,7 @@ test('pasting posts automatically returns the official destination in both group
     assert.equal(r.message_thread_id,14);
     assert.equal(r.reply_parameters.message_id,message.message_id);
     assert.equal(r.reply_parameters.allow_sending_without_reply,false);
-    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:r.text,prefer_large_media:true});
+    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:richPreview(r.text)?.url??r.text,prefer_large_media:true});
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
     assert.equal(calls.length,1);
   }
@@ -150,7 +150,7 @@ test('automatic extraction handles UTF-16 captions, bare links, punctuation, dup
   const result=await update(msg(undefined,-101,{caption,photo:[{file_id:'do-not-download'}],
     caption_entities:[{type:'url',offset:prefix.length,length:a.length},{type:'url',offset:caption.indexOf(b),length:b.length}]}));
   assert.equal(result.text,a+'\n'+b);
-  assert.equal(result.link_preview_options.url,a);
+  assert.equal(result.link_preview_options.url,'https://fxtwitter.com/i/status/987');
   const r=await update(msg('('+a+'), '+a+'?s=1\n'+b.slice(8)+'?igsh=secret'));
   assert.equal(r.text,a+'\n'+b);
   assert.equal(await update(msg((a+' ').repeat(9))),undefined);
@@ -198,38 +198,45 @@ test('opt-out is scoped to the sender and group, permits explicit cleaning and r
   await db.prepare('INSERT INTO chat_settings(chat_id,enabled) VALUES(-101,0)').run();
   assert.equal(await update(msg(raw)),undefined);
   await db.prepare('DELETE FROM chat_settings').run();
+  assert.equal((await update(msg(raw))).link_preview_options.url,raw);
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
-test('only explicit sender consent in an approved group enables rich previews',async()=>{
+test('rich previews default on and individual explicit off choices remain scoped',async()=>{
   const raw='https://x.com/CreatorName/status/987654321';
   const preview=async message=>(await update(message))?.link_preview_options.url;
-  assert.equal(await preview(msg(raw)),raw);
+  const rich='https://fxtwitter.com/i/status/987654321';
+  assert.equal(await preview(msg(raw)),rich);
   assert.match((await update(msg('/embeds on',45))).text,/inside the group/);
-  for(const input of [msg('/embeds on',-300),msg('/embeds on',-101,{forward_origin:{}}),
-    msg('/embeds on',-101,{via_bot:{id:32}}),msg('/embeds on',-101,{sender_chat:{id:-101}}),
-    msg('/embeds on',-101,{from:{is_bot:true,id:99}}),msg('/embeds@WrongBot on')])
+  for(const input of [msg('/embeds off',-300),msg('/embeds off',-101,{forward_origin:{}}),
+    msg('/embeds off',-101,{via_bot:{id:32}}),msg('/embeds off',-101,{sender_chat:{id:-101}}),
+    msg('/embeds off',-101,{from:{is_bot:true,id:99}}),msg('/embeds@WrongBot off')])
     assert.equal(await update(input),undefined);
   for(const input of [msg('/embeds'),msg('/embeds on please'),msg('/embeds on',-101,{entities:[{type:'code'}]})])
-    assert.match((await update(input)).text,/are off/);
+    assert.match((await update(input)).text,/are on/);
   assert.equal(await count('user_settings'),0);
-  await db.prepare("INSERT INTO user_settings VALUES(45,-101,'provider_fallback','1')").run();
-  await update(msg('/optin'));
+  await update(msg('/embeds off'));
+  assert.equal(await count('user_settings'),1);
+  assert.match((await update(msg('/embeds'))).text,/are off/);
+  assert.equal(await preview(msg(raw)),raw);
+  assert.equal(await preview(msg(raw,-102)),rich);
+  assert.equal(await preview(msg(raw,-101,{from:{id:46}})),rich);
+  await update(msg('/optin')); // An idempotent opt-in must not override explicit off.
   assert.equal(await preview(msg(raw)),raw);
   const choice=await update(msg('/embeds@ExampleBot on'));
   assert.match(choice.text,/on for your posts/);
   assert.match(choice.text,/FxInstagram.*Embeds.now.*FxTwitter/);
   assert.equal(choice.link_preview_options.is_disabled,true);
-  assert.match((await update(msg('/embeds'))).text,/are on/);
-  assert.equal(await preview(msg(raw)),'https://fxtwitter.com/i/status/987654321');
-  assert.equal(await preview(msg(raw,-102)),raw);
-  assert.equal(await preview(msg(raw,-101,{from:{id:46}})),raw);
+  assert.equal(await preview(msg(raw)),rich);
   assert.equal(await preview(msg(raw,-101,{date:1749999900})),raw);
   assert.equal(await preview(msg('/clean '+raw)),raw);
   assert.equal(await preview(msg('/clean',-101,{reply_to_message:msg(raw)})),raw);
-  await update(msg('/embeds off'));
+  // A pre-upgrade positive timestamp remains valid.
+  await db.prepare("UPDATE user_settings SET value='1749999900' WHERE user_id=45 AND chat_id=-101 AND key='external_previews_v1'").run();
+  assert.equal(await preview(msg(raw)),rich);
+  await db.prepare("UPDATE user_settings SET value='invalid' WHERE user_id=45 AND chat_id=-101 AND key='external_previews_v1'").run();
   assert.equal(await preview(msg(raw)),raw);
-  assert.equal(await count('user_settings'),1);
-  await db.prepare("DELETE FROM user_settings WHERE key='provider_fallback'").run();
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
 test('the first eligible destination uses just a post ID and optional media position, with official links in the reply',async()=>{
@@ -242,7 +249,6 @@ test('the first eligible destination uses just a post ID and optional media posi
     ['https://x.com/SomeAccount/status/266031293945503744/photo/1?s=20','https://fxtwitter.com/i/status/266031293945503744/photo/1'],
     ['https://twitter.com/i/web/status/20','https://fxtwitter.com/i/status/20'],
   ];
-  await update(msg('/embeds on',-102));
   const next='https://x.com/AnotherAuthor/status/123';
   for(const [raw,want] of cases) {
     const message=msg(undefined,-102,{caption:'private note '+raw+' '+next,message_thread_id:16,from:{id:45,username:'TelegramName'}});
@@ -265,8 +271,7 @@ test('the first eligible destination uses just a post ID and optional media posi
   for(const table of ['chat_stats','rewritten_messages','message_originals','post_controls','post_operations',
     'rate_events','telegram_media_ids','recent_events'])assert.equal(await count(table),0,table);
   const settings=await db.prepare('SELECT * FROM user_settings').all();
-  assert.deepEqual(settings.results,[{chat_id:-102,user_id:45,key:'external_previews_v1',value:'1750000000'}]);
-  await update(msg('/embeds off',-102));
+  assert.deepEqual(settings.results,[]);
 });
 
 test('untrusted destinations and sensitive parameters never become provider URLs',()=>{
@@ -279,21 +284,25 @@ test('untrusted destinations and sensitive parameters never become provider URLs
     assert.equal(richPreview(input),null,input);
 });
 
-test('opt-out clears consent and a later opt-in only restores native previews',async()=>{
+test('opt-out stops replies and resumption keeps native previews including legacy opt-outs',async()=>{
   const raw='https://x.com/SomeAccount/status/123456789';
   await update(msg('/embeds on'));
   await update(msg('/optout'));
-  assert.equal(await count('user_settings'),0);
+  assert.equal(await count('user_settings'),1);
   assert.match((await update(msg('/embeds on'))).text,/paused/);
   assert.equal(await update(msg(raw)),undefined);
   await update(msg('/optin'));
   assert.equal((await update(msg(raw))).link_preview_options.url,raw);
-  assert.equal(await count('user_settings'),0);
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+  await db.prepare('INSERT INTO optout_users VALUES(-101,45)').run();
+  assert.equal(await update(msg(raw)),undefined);
+  await update(msg('/optin'));
+  assert.equal((await update(msg(raw))).link_preview_options.url,raw);
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
 test('only a confirmed preview rejection retries once using the official link',async()=>{
   const raw='https://instagram.com/reel/C6bfaFzIqqR/';
-  await update(msg('/embeds on'));
   calls.length=0;
   nextError='Bad Request: WEBPAGE_CURL_FAILED';
   const body={update_id:++seq,message:msg(raw)};
@@ -309,7 +318,6 @@ test('only a confirmed preview rejection retries once using the official link',a
     assert.equal((await (await hook({update_id:seq,message:msg(raw)})).json()).duplicate,true);
     assert.equal(calls.length,1);
   }
-  await update(msg('/embeds off'));
 });
 
 // Exercise the deployed bundle with the same-chat reply snapshot returned
@@ -380,6 +388,7 @@ test('preserves originals with any surrounding text, partial links, media, capti
   await update(msg('/optout'));
   assert.deepEqual((await deliver(msg(raw))).methods,[]);
   await update(msg('/optin'));
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
 test('uncertain, mismatched and edited reply receipts cannot trigger deletion',async()=>{
@@ -415,6 +424,9 @@ test('rich and native fallback replies delete only after Telegram confirms a ful
   assert.equal(calls[1].data.link_preview_options.url,raw);
   assert.deepEqual((await deliver(msg(raw),{sendError,change:()=>({message_id:0})})).methods,['sendMessage','sendMessage']);
   await update(msg('/embeds off'));
+  assert.deepEqual((await deliver(msg(raw))).methods,['sendMessage','deleteMessage']);
+  assert.equal(calls[0].data.link_preview_options.url,raw);
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
 test('manual replies accept own plain posts and never echo private, hidden or unsupported input',async()=>{
@@ -453,6 +465,7 @@ test('privacy and reporting work privately without forwarding a report or exposi
   assert.match(html,/\/optin/);
   assert.match(html,/\/embeds on/);
   assert.match(html,/\/embeds off/);
+  assert.match(html,/External previews are on by default/);
   assert.match(html,/fxinstagram.com.*r.embeds.now.*tt.embeds.now.*fxtwitter.com/);
   assert.match(html,/24 hours/);
   assert.doesNotMatch(html,/<script|<iframe|-101|-102|webhook-secret-test/i);
@@ -492,6 +505,7 @@ test('private deletion requires confirmation, resolves ownership across groups a
   assert.equal((await db.prepare('SELECT user_id FROM post_controls').first()).user_id,46);
   assert.match((await update(msg('/deleteme confirm',45))).text,/Removed/);
   assert.equal(await count('post_controls'),1);
+  assert.equal((await update(msg('https://x.com/name/status/123'))).link_preview_options.url,'https://fxtwitter.com/i/status/123');
 });
 
 test('the scheduled task prunes old history and stats without any provider requests',async()=>{
