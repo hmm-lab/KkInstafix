@@ -1,6 +1,6 @@
 // Only called for already cleaned official links. Construct URLs from the
 // post identifier, never from chat data, the full path, or a redirect target.
-// Changing the recipients or data shared requires a new consent key.
+// Keep recipients and data shared in sync with the privacy notice.
 export const EMBED_HOSTS=Object.freeze({
   instagram:'fxinstagram.com',reddit:'r.embeds.now',tiktok:'tt.embeds.now',twitter:'fxtwitter.com',
 });

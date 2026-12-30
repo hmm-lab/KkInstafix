@@ -195,7 +195,7 @@ export function createWorker(archive) {
       if(request.method==='GET'&&['/','/health'].includes(pathname))return json({
         service:'KkInstafix',version:VERSION,build:build(env),hosting:'Cloudflare Workers + D1',
         ...(!archive?{mode:'automatic-official-links',approved_groups:approvedChats(env).length,saved_media:false,
-          external_previews:'opt-in',provider_options:Object.keys(EMBED_HOSTS).length,remove_original:'confirmed-link-only'}:
+          external_previews:'default-on',provider_options:Object.keys(EMBED_HOSTS).length,remove_original:'confirmed-link-only'}:
         {providers_updated:PROVIDER_REVISION,
         provider_options:Object.values(PROVIDERS).reduce((total,platform)=>total+Object.keys(platform.options).length,0),
         ...(env.MEDIA_BUCKET?{saved_media:true}:{})})});

@@ -1,5 +1,5 @@
 import {PROVIDERS} from './config.js';
-// No legacy preference, group default or ordinary /optin grants this permission.
+// Existing timestamp values retain their meaning; an explicit off overrides the new default.
 const EMBED_CONSENT='external_previews_v1';
 export const DEFAULTS = Object.freeze({enabled:1,sender_mode:'first_name',dedup_window:60,
   rate_limit:5,rate_window:30,ignore_forwards:1,provider_fallback:1,caption_style:'reply',text_spam:0});
@@ -56,9 +56,21 @@ export class Store {
   revokeEmbeds(chat,user) {
     return this.stmt('DELETE FROM user_settings WHERE user_id=? AND chat_id=? AND key=?',user,chat,EMBED_CONSENT);
   }
-  async opt(chat,user,value) {
-    if(value)await this.db.batch([this.stmt('INSERT OR IGNORE INTO optout_users VALUES(?,?)',chat,user),this.revokeEmbeds(chat,user)]);
-    else await this.stmt('DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user).run();
+  disableEmbeds(chat,user) {
+    return this.stmt('INSERT OR REPLACE INTO user_settings VALUES(?,?,?,?)',user,chat,EMBED_CONSENT,'off');
+  }
+  async opt(chat,user,value,{nativeOnResume=false}={}) {
+    if(value)await this.db.batch([this.stmt('INSERT OR IGNORE INTO optout_users VALUES(?,?)',chat,user),
+      nativeOnResume?this.disableEmbeds(chat,user):this.revokeEmbeds(chat,user)]);
+    else {
+      const clear=this.stmt('DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user);
+      // Older opt-outs had no saved preview preference. On resumption keep
+      // native previews, as promised when the person originally opted out.
+      if(nativeOnResume)await this.db.batch([
+        this.stmt('INSERT OR REPLACE INTO user_settings SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)',
+          user,chat,EMBED_CONSENT,'off',chat,user),clear]);
+      else await clear.run();
+    }
   }
   async enableEmbeds(chat,user,stamp) {
     const row=await this.stmt('INSERT OR REPLACE INTO user_settings(user_id,chat_id,key,value) SELECT ?,?,?,? '+
@@ -67,11 +79,12 @@ export class Store {
     return !!row;
   }
   async embedsEnabled(chat,user,stamp) {
-    const row=await this.stmt('SELECT value FROM user_settings WHERE user_id=? AND chat_id=? AND key=? '+
-      'AND NOT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)',
+    const row=await this.stmt('SELECT (SELECT value FROM user_settings WHERE user_id=? AND chat_id=? AND key=?) AS value '+
+      'WHERE NOT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)',
       user,chat,EMBED_CONSENT,chat,user).first();
-    // A delayed update from before consent must keep its native preview.
-    return !!row&&/^[1-9]\d{9}$/.test(row.value)&&Number.isSafeInteger(stamp)&&stamp>=Number(row.value);
+    // An absent choice uses the default. Explicit off and malformed legacy
+    // values stay native. Delayed posts before an explicit on stay native.
+    return !!row&&Number.isSafeInteger(stamp)&&(row.value===null||(/^[1-9]\d{9}$/.test(row.value)&&stamp>=Number(row.value)));
   }
   async claimAutomatic(id,now,chat,user) {
     // Atomically mark ignored posts complete so a replay after /optin stays silent.

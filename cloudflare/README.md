@@ -1,10 +1,10 @@
 # KkInstafix on Cloudflare
 
-## Version 3.3.0
+## Version 3.4.0
 
 The production entry point is `src/worker.js`. It accepts commands and visible post links in approved groups. It discards unrelated messages before database admission. For eligible posts the Worker checks the sender’s group preference, claims the update once and sends a text reply with cleaned HTTPS links. Telegram may preview the first link. The Worker never opens the destination, inspects media or checks post visibility. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
-An `/optout` records only the sender ID and group ID in the existing preference table and clears external preview permission. `/optin` removes the opt-out. An explicit `/clean` uses the original site regardless of preferences. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records, opt-outs and preview permissions. No new post bodies, links, media or per-user usage statistics are stored.
+An `/optout` records the sender ID and group ID in the existing preference tables and turns external previews off. `/optin` removes the opt-out. An explicit `/clean` uses the original site regardless of preferences. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records, opt-outs and preview choices, restoring the current default. No new post bodies, links, media or per-user usage statistics are stored.
 
 ## Link-only replacement
 
@@ -12,9 +12,9 @@ The Worker sends the cleaned reply first. It permits a single deletion attempt o
 
 The durable sending claim prevents duplicate replies and deletion retries. The delivery state records `link_removed`, `delete_denied` or `delete_unconfirmed` without saving post content. A timeout can leave the result unknown. The bot cannot restore a deleted source.
 
-## External preview consent
+## External preview preferences
 
-- Each member starts with native Telegram previews. `/embeds` explains the recipients and current choice. `/embeds on` saves the time of consent in `user_settings` under `external_previews_v1` for that user and group. `/embeds off` deletes it. A provider preference left by 2.x cannot grant consent. A change to recipients or data shared requires a new key and fresh permission.
+- External previews are on by default for supported automatic posts. `/embeds` explains the recipients and current choice. `/embeds off` saves an explicit `off` marker in `user_settings` under `external_previews_v1` for the sender and group. `/embeds on` records the time of re-enabling, so delayed posts before that time stay native. Existing positive timestamps and automatic reply opt-outs are honoured. Resuming after `/optout` retains native previews; `/embeds on` can re-enable them. Prior versions deleted the preference when a member disabled previews, so there is no way to distinguish those historical choices from users who never set a preference. Notify members of the new default and controls before sharing further posts. Rolling back to 3.3.0 treats an `off` marker as native and returns unspecified choices to native previews.
 - Only the first cleaned link in an automatic reply can use the fixed routes in `src/embeds.js`. The text still contains the original destination. The Telegram preview URL carries an identifier plus an optional media position. It omits the author handle, post title and tracking codes. The Worker makes no provider requests. See [provider evidence](PROVIDER_REVIEW.md).
 - On a confirmed Telegram preview rejection, retry once using the official URL. Never retry a timeout or a successful reply with no playable media. For a failed card, use `/clean` on your own post.
 
@@ -23,7 +23,7 @@ The durable sending claim prevents duplicate replies and deletion retries. The d
 - Use the existing Worker, webhook and D1 database. Keep `CONFIG_KEY`, `WEBHOOK_SECRET` and the encrypted bot token. Keep the existing webhook URL and set `RELEASE_BUILD` to the full commit SHA.
 - Set secret `ALLOWED_CHAT_IDS` to one or two comma-separated negative group IDs with no spaces. Missing, invalid or duplicate values disable group access. Keep the values out of Git, logs and public configuration. No command adds a group.
 - Keep production and staging separate. For managed releases configure `ADMIN_HASH` and `RELEASE_CHAT_ID`, and use the approved staging test group for the staging release chat. Never set `RELEASE_DRILL` manually in production.
-- Explain link-only replacement, optional `/embeds` and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. For removal, the bot needs administrator status in basic groups and the Delete Messages right in supergroups. Telegram already delivers messages to admins. Leave other administrative rights off where possible. The Worker independently checks the group allowlist.
+- Explain link-only replacement, default-on previews, `/embeds off` and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. For removal, the bot needs administrator status in basic groups and the Delete Messages right in supergroups. Telegram already delivers messages to admins. Leave other administrative rights off where possible. The Worker independently checks the group allowlist.
 - New activations subscribe only to messages. Existing webhooks may still receive older update types. The Worker discards those updates. Do not reset the bot token or drop pending updates to upgrade.
 - Leave R2 unbound. Keep lifecycle expiry and private access on the legacy bucket until objects expire. Bucket names in deployment files are retained for environment separation checks.
 - Run the existing hourly cron at `17 * * * *` UTC. It deletes expired records in batches of up to 250 per table. Delivery IDs and legacy posts and counts have a 24-hour target. Daily usage counters have a seven-day target. Cleanup can lag if the free budget is exhausted. No provider checks run.
@@ -32,7 +32,7 @@ The durable sending claim prevents duplicate replies and deletion retries. The d
 
 Run `npm ci --prefix cloudflare`, `npm run build --prefix cloudflare`, `npm test --prefix cloudflare`, the Python tests, `python tools/check_release.py --base origin/main` and `python tools/release_cloudflare.py --dry-run`. Only deploy the tested `dist/worker.js`. The legacy fixture exists for offline regression tests and has no production switch.
 
-The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Test a public post before and after `/embeds on`, then repeat with `/embeds off` and a second sender. Verify a single reply with the official link. Test `/optout` and `/optin`. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `opt-in` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
+The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Test a public post from a sender with no preference, then repeat with `/embeds off`, a second sender, and `/embeds on`. Verify a single reply with the official link. Test `/optout` and `/optin`. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `default-on` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
 
 For a one-time Telegram delivery check, an operator with D1 access can insert a `release_checks` row with nonce `check-delivery:<full release SHA>`, the matching build and current Unix timestamp. The next hourly cleanup consumes a matching request less than one hour old. It checks the bot's own membership, privacy flag and webhook, without messaging any group. A `delivery:` receipt contains aggregate results only. Actual preview rendering still depends on Telegram and the original site.
 
