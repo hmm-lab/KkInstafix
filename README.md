@@ -6,13 +6,15 @@ Telegram bot that rewrites social media links so Telegram previews work better.
 
 It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
 
-Cloudflare release: **2.5.11** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Cloudflare release: **2.5.12** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
 
 The bot has conservative daily database allowances and per-request safety budgets. It pauses new processing at its soft cap rather than enabling paid services. See [free-tier safeguards](cloudflare/README.md#free-tier-safeguards-in-231) for limits, shared-account caveats and pause behaviour.
 
-Instagram carousel links with `img_index` can deliver the selected photo or video when mBedFX confirms the position. For Reels, the Worker normally tries FxInstagram and then Embeds.now if mBedFX fails. All three share a 26-second download limit. If vxReddit fails, RedditEZ can recover videos and verified single JPEG photos. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
+Instagram carousel links with `img_index` can deliver the selected photo or video when mBedFX confirms the position. For Reels, the Worker normally tries FxInstagram and then Embeds.now if mBedFX fails. All three share a 26-second download limit.
+
+If vxReddit fails, RedditEZ can recover videos and verified single JPEG photos. For confirmed Reddit videos, Embeds.now provides another download option within the same 22-second limit. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
 
 ## Features
 

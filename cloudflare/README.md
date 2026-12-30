@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.11
+- Release: 2.5.12
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -173,9 +173,20 @@ Cards and alternative providers cannot confirm the position and are skipped
 for this download. At most three requests cover the list, the file and one
 approved photo redirect, leaving twelve requests for delivery and cleanup.
 
-Reddit downloads try vxReddit first and use RedditEZ when the primary source
-fails and provider fallback is enabled. Both attempts share the 22-second
-deadline. RedditEZ sometimes places its global stylesheet before the card.
+Reddit downloads start with vxReddit. With provider fallback enabled,
+new posts try RedditEZ next. If either card identifies a video and both
+sources fail, the Worker can try Embeds.now. All attempts share 22 seconds.
+The extra source needs two requests available above the twelve reserved
+for Telegram and cleanup. The canonical Reddit post ID and direct MP4
+address must match the shared post. Redirects and poster images are rejected.
+
+On **Retry video**, the Worker can try Embeds.now immediately after vxReddit
+when at least 17 requests remain. The card and video startup get at most
+ten seconds and half the remaining time, leaving room for RedditEZ.
+An active cooldown, an oversized file or insufficient request budget skips
+the extra source. Photos and text posts keep the original provider order.
+
+RedditEZ sometimes places its global stylesheet before the card.
 The Worker skips this recognised block within a 256 KiB total read limit.
 The metadata window remains 32 KiB. Other providers and scheduled checks
 keep their existing read limits.
@@ -244,6 +255,10 @@ with the full file. An out-of-bounds range can require a metadata lookup
 before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
+
+To roll back the Reddit video backup, restore Worker 2.5.11 (build
+`f3746dc`) and verify the build and saved-media binding at `/health`.
+The storage format and database schema are unchanged.
 
 To roll back Instagram slide selection, restore Worker 2.5.10 (build
 `6864769`) and verify the build and saved-media binding at `/health`.
