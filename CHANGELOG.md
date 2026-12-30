@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.2] - 2026-12-30
+
+### Fixed
+
+- Restore the preview-above-text layout with compact clickable platform labels instead of visible full URLs. Verify all returned link entities before deleting a source. Keep manual /clean raw and copyable.
+- If Telegram explicitly rejects the native preview, deliver a plain official link and retain the original; the existing rich-to-native fallback remains bounded.
+- Explain that age-restricted and login-only posts may not have a preview. Do not retry accepted or ambiguous sends, bypass visibility restrictions, add providers or download media.
+
 ## [3.4.1] - 2026-12-30
 
 ### Fixed

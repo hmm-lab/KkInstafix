@@ -3,17 +3,17 @@ import {VERSION} from './version.js';
 import {richPreview} from './embeds.js';
 import {TelegramError} from './telegram.js';
 
-const HELP='Paste a public link and I’ll reply with the cleaned link. After Telegram confirms the reply, I remove the original if it contains only supported links. Messages with other text or media stay. Telegram decides whether to show a preview. Share only links you have permission to share.\n\nThird-party previews are on by default. /embeds explains the services, /embeds off uses native previews. /clean always uses the original site and keeps your post.\n/optout stops automatic replies and external previews here. /optin resumes automatic replies with native previews.\n/privacy · /report · /deleteme';
+const HELP='Paste a public link and I’ll reply with a preview and compact official-site link. After Telegram confirms the reply, I remove the original if it contains only supported links. Messages with other text or media stay. Telegram decides whether to show a preview above the link. Age-restricted, private or login-only posts may not have one. Share only links you have permission to share.\n\nThird-party previews are on by default. /embeds explains the services, /embeds off uses native previews. /clean always uses the original site and keeps your post.\n/optout stops automatic replies and external previews here. /optin resumes automatic replies with native previews.\n/privacy · /report · /deleteme';
 const REPORT='For a copyright, privacy or removal request, message a group admin privately. Give the message date and a reference to the post. Do not send sensitive material here. This command gives instructions and does not file a report.';
 const PRIVATE='Link cleaning is available only in the approved groups. Send /embeds, /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
-const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. For Instagram share links, the bot may send the cleaned share code to Instagram in a header-only request to obtain the post ID. It does not follow the redirect or download the post. The bot cannot check whether a post is public.';
+const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. For Instagram share links, the bot may send the cleaned share code to Instagram in a header-only request to obtain the post ID. It does not follow the redirect or download the post. The bot cannot check whether a post is public. Age-restricted, private or login-only posts may have no preview; open the official link in the original app.';
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
   ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It never downloads, hosts or uploads media.'],
-  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted Instagram share-link resolution fails or Telegram rejects the rich preview request, the original is kept. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
+  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted Instagram share-link resolution fails, its rich preview is rejected, or the native preview request is rejected, the original is kept. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
   ['Your choice','Send /optout in a group to stop automatic replies to your posts there and turn external previews off. Send /optin to resume with native previews. These choices do not change the settings of other members or groups. You can still use /clean for an individual reply with a native preview.'],
   ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
-  ['Where links go','The bot cleans URLs locally and replies in the same group. For the first Instagram share link in an automatic reply with external previews enabled, it may read one redirect header from Instagram without following it. Telegram may contact the original website to create a preview. External previews are on by default for supported posts in approved groups. Use /embeds off before posting if you prefer the original site. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
+  ['Where links go','The bot cleans URLs locally and replies with compact, clickable official-site links in the same group. For the first Instagram share link in an automatic reply with external previews enabled, it may read one redirect header from Instagram without following it. Telegram may contact the original website to create a preview. External previews are on by default for supported posts in approved groups. Use /embeds off before posting if you prefer the original site. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
   ['External previews',EMBEDS_INFO],
   ['How to control previews','Send /embeds off in an approved group to use native previews for future automatic replies to your posts there. Send /embeds on to re-enable external previews. Only the first link is eligible. The preview services are fxinstagram.com, r.embeds.now, tt.embeds.now and fxtwitter.com. The preview URL excludes Telegram names, user and group IDs, captions and tracking codes. Opening a preview may connect you to the service. Changes do not erase existing previews or provider caches.'],
   ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and group ID until you opt back in or delete the preference. An explicit preview preference stores those IDs and either an off marker or the time you enabled previews until you change or delete your preferences. The default does not store a preference. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
@@ -207,11 +207,42 @@ function linkOnly(msg,links) {
   return cleaned.length===links.length&&cleaned.every((url,i)=>url===links[i]);
 }
 
-function confirmedReplacement(msg,links,sent,botId) {
+// The caption stays compact; the full cleaned destination is a Telegram
+// text_link, never the third-party preview URL. Use labels from allowlisted hosts.
+function compactLinks(links) {
+  const names={
+    'instagram.com':'Instagram','reddit.com':'Reddit','old.reddit.com':'Reddit','new.reddit.com':'Reddit','redd.it':'Reddit',
+    'youtube.com':'YouTube','m.youtube.com':'YouTube','music.youtube.com':'YouTube','youtu.be':'YouTube',
+    'x.com':'X','twitter.com':'X','mobile.twitter.com':'X',
+    'facebook.com':'Facebook','m.facebook.com':'Facebook','fb.com':'Facebook',
+    'tiktok.com':'TikTok','vm.tiktok.com':'TikTok','vt.tiktok.com':'TikTok',
+    'threads.net':'Threads','threads.com':'Threads','bsky.app':'Bluesky','open.spotify.com':'Spotify',
+    'twitch.tv':'Twitch','clips.twitch.tv':'Twitch','bilibili.com':'Bilibili','pixiv.net':'Pixiv',
+    'pinterest.com':'Pinterest','tumblr.com':'Tumblr','dribbble.com':'Dribbble',
+    'deviantart.com':'DeviantArt','weibo.com':'Weibo','kick.com':'Kick',
+  };
+  const platforms=links.map(url=>names[new URL(url).hostname.replace(/^www\./,'')]??'original site');
+  let text='';
+  const entities=links.map((url,i)=>{
+    if(i)text+='\n';
+    const platform=platforms[i];
+    const repeated=platforms.filter(p=>p===platform).length>1;
+    const label='Open on '+platform+(repeated?' ('+(platforms.slice(0,i+1).filter(p=>p===platform).length)+')':'');
+    const entity={type:'text_link',offset:text.length,length:label.length,url};
+    text+=label;
+    return entity;
+  });
+  return {text,entities};
+}
+
+function confirmedReplacement(msg,links,sent,botId,expected) {
   const source=sent?.reply_to_message;
   if(!Number.isSafeInteger(msg.message_id)||msg.message_id<=0||!Number.isSafeInteger(sent?.message_id)||
       sent.message_id<=0||sent.message_id===msg.message_id||sent.chat?.id!==msg.chat.id||
-      !sent.from?.is_bot||sent.from.id!==botId||sent.text!==links.join('\n')||
+      !sent.from?.is_bot||sent.from.id!==botId||sent.text!==expected.text||
+      !Array.isArray(sent.entities)||sent.entities.length!==expected.entities.length||
+      !sent.entities.every((e,i)=>{const want=expected.entities[i];return e.type===want.type&&e.url===want.url&&
+        e.offset===want.offset&&e.length===want.length;})||
       (msg.is_topic_message&&sent.message_thread_id!==msg.message_thread_id))return false;
   // Telegram returns the replied-to message in the send receipt. Require a
   // matching, unedited snapshot immediately before the single deletion attempt.
@@ -262,10 +293,13 @@ async function previewChoice(action,msg,store) {
 
 export async function handleCommand(command,msg,store,tg,env,ctx) {
   const {name,direct,args}=command,chat=msg.chat.id;
-  let text=direct?PRIVATE:HELP,preview;
+  let text=direct?PRIVATE:HELP,preview,compact;
   if(name==='automatic'||name==='clean') {
     const links=name==='automatic'?command.links:cleanLinks(command,msg);
-    if(links) {text=links.join('\n');preview=links[0];}
+    if(links) {
+      compact=name==='automatic'?compactLinks(links):null;
+      text=compact?.text??links.join('\n');preview=links[0];
+    }
     else text='Send /clean with up to 8 supported public post URLs, or reply to your own plain link. Private, hidden, shortened and unsupported links cannot be resolved.';
   } else if(name==='privacy') {
     text='Approved groups get automatic replies to supported links. Once Telegram confirms the reply, the bot removes the original link-only message. Other text and media stay. No new links or message bodies are saved. Third-party previews are on by default for supported links. Use /embeds off for native previews. Use /optout to stop automatic replies and removal, /embeds for preview choices or /report for help.\n'+new URL('/privacy',env.WEBHOOK_URL).href;
@@ -292,20 +326,32 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
   const rich=enabled?(candidate??await resolveInstagramShare(preview,env.REQUEST_FETCH)):null;
   let preserveSource=!!(share&&enabled&&!rich);
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
-  const send=url=>tg.send(chat,text,{message_thread_id:msg.message_thread_id,
+  const send=(url,body=text)=>tg.send(chat,body,{message_thread_id:msg.message_thread_id,
+    ...(compact?{entities:compact.entities}:{}),
     reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false},
-    link_preview_options:url?{is_disabled:false,url,prefer_large_media:true}:{is_disabled:true}});
+    link_preview_options:url?{is_disabled:false,url,prefer_large_media:true,...(compact?{show_above_text:true}:{})}:{is_disabled:true}});
+  // Only retry definite Telegram preview errors, never accepted or ambiguous
+  // sends. A native rejection must not prevent delivery of a plain official link.
+  const previewRejected=error=>error instanceof TelegramError&&error.code===400&&
+    /web.?page|link.?preview|wrong (?:http )?url|invalid url/i.test(error.message);
   let sent;
-  try {sent=await send(rich?.url??preview);}
-  catch(error) {
-    // Retry once only after a confirmed preview rejection. An ambiguous send
-    // or an accepted card with missing media must never create a second post.
-    if(!rich||!(error instanceof TelegramError)||error.code!==400||!/web.?page|link.?preview|wrong (?:http )?url|invalid url/i.test(error.message))throw error;
-    sent=await send(preview);
-    if(share)preserveSource=true;
+  try {
+    if(rich) {
+      try {sent=await send(rich.url);}
+      catch(error) {
+        if(!previewRejected(error))throw error;
+        if(share)preserveSource=true;
+        sent=await send(preview);
+      }
+    } else sent=await send(preview);
+  } catch(error) {
+    if(!preview||!previewRejected(error))throw error;
+    preserveSource=true;
+    const note='\n\nPreview unavailable. Open the original link in its app or website.';
+    sent=await send(undefined,text.length+note.length<=4096?text+note:text);
   }
   ctx.sent=true;
-  if(name==='automatic'&&!preserveSource&&confirmedReplacement(msg,command.links,sent,ctx.botId)) {
+  if(name==='automatic'&&!preserveSource&&confirmedReplacement(msg,command.links,sent,ctx.botId,compact)) {
     // The durable 'sending' claim prevents replay even if Telegram times out
     // during cleanup. Never retry a delete or resend the replacement.
     try {
