@@ -6,7 +6,7 @@ Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
 
 ## Current deployment
 
-- Release: 2.5.10
+- Release: 2.5.11
 - Worker: `kkinstafix`
 - Base URL: https://kkinstafix.legend-mysterio.workers.dev
 - Webhook: `/webhook`
@@ -160,10 +160,18 @@ ports, fragments and further redirects. The usual MP4 header, type and size
 checks apply. The temporary CDN URL stays out of Telegram and saved metadata.
 
 Instagram and Reddit photo albums include up to four images from the first
-four entries, up to 12 MiB per album and 5 MB per photo in an album. Instagram
-links with a specific carousel index preserve that selection through the normal
-preview. The saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
+four entries, up to 12 MiB per album and 5 MB per photo in an album. The
+saver skips spoiler links, unknown hosts and unapproved redirects. Reddit
 comment links and text-only posts keep their normal previews.
+
+For Instagram `/p/` links with one positive whole-number `img_index`,
+the Worker asks mBedFX for the full list and fetches only the selected
+photo or video. Position 1 selects the first item. The selection can be
+beyond the first four items. Each position has its own cache key. If the
+post, position or file cannot be verified, the indexed link stays available.
+Cards and alternative providers cannot confirm the position and are skipped
+for this download. At most three requests cover the list, the file and one
+approved photo redirect, leaving twelve requests for delivery and cleanup.
 
 Reddit downloads try vxReddit first and use RedditEZ when the primary source
 fails and provider fallback is enabled. Both attempts share the 22-second
@@ -236,6 +244,10 @@ with the full file. An out-of-bounds range can require a metadata lookup
 before returning 416 with the file size. A stale validator combined with an
 out-of-bounds range can cost up to three reads. Missing and expired copies
 return 404 without a size. These routes make no D1 or provider calls.
+
+To roll back Instagram slide selection, restore Worker 2.5.10 (build
+`6864769`) and verify the build and saved-media binding at `/health`.
+Existing signed links remain usable. No database changes are needed.
 
 To roll back Reddit photo recovery and the extended stylesheet handling,
 restore Worker 2.5.9 (build `9f5a54b`) and check the build and saved-media

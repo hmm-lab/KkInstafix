@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.11] - 2026-12-30
+
+### Fixed
+
+- Send the selected photo or video from an Instagram carousel when the provider confirms the post and slide. Keep the indexed link when verification fails.
+- Cache each selected slide separately from the album. Video retries keep the original position and reject thumbnail substitutions.
+
 ## [2.5.10] - 2026-12-29
 
 ### Fixed

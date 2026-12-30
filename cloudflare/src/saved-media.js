@@ -40,11 +40,15 @@ function identity(link) {
   const url=new URL(trim(link.url)[0]);
   const host=url.hostname.replace(/^www\./,'');
   const path=url.pathname.replace(/\/$/,'');
-  if(link.platform==='instagram'&&host==='instagram.com'&&!url.search) {
+  if(link.platform==='instagram'&&host==='instagram.com') {
     const post=path.match(/^\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]+)$/);
     if(post) {
       const canonical='/'+(post[1]==='reels'?'reel':post[1])+'/'+post[2];
-      return {id:'ig:'+canonical,source:'https://instagram.com'+canonical+'/'};
+      const source='https://instagram.com'+canonical+'/';
+      if(!url.search)return {id:'ig:'+canonical,source};
+      // Fetch the complete manifest, but cache only this one-based selection.
+      const position=Number(url.search.match(/^\?img_index=([1-9]\d*)$/)?.[1]);
+      if(post[1]==='p'&&Number.isSafeInteger(position))return {id:'ig:'+canonical+url.search,source,position};
     }
   }
   if(link.platform==='twitter'&&['x.com','twitter.com','xcancel.com'].includes(host)) {
@@ -376,7 +380,7 @@ async function imageFiles(urls,base,get,signal,slots) {
   return files;
 }
 
-async function instagramPost(source,target,get,signal,slots,evidence) {
+async function instagramPost({source,position},target,get,signal,slots,evidence) {
   const api=new URL('/_api/v1',target);
   api.searchParams.set('url',source);
   const response=await get(api.href);
@@ -393,6 +397,17 @@ async function instagramPost(source,target,get,signal,slots,evidence) {
   const reel=path==='/reel/'+shortcode;
   if(!reel&&path!=='/p/'+shortcode)return null;
   if(post.spoiler||post.sensitive||post.adult)return {status:'protected'};
+  if(position) {
+    if(reel||!Array.isArray(post.media)||post.media.length<2||position>post.media.length)return null;
+    const index=position-1,item=post.media[index];
+    if(item?.kind==='video')evidence.video=true;
+    if(!item||item.still||item.url!=='https://mbedfx.app/_media/ig%3Ap%3A'+shortcode+'/'+index)return null;
+    if(item.kind!=='video'&&(item.kind!=='image'||evidence.video))return null;
+    const file=item.kind==='video'?await checkedFile(await get(item.url),true,signal):await galleryFile(item.url,get,signal);
+    if(!file?.response)return file;
+    const context=tidyContext(decodeContextText(post.title||post.author?.name),decodeContextText(post.text));
+    return {files:[file],context};
+  }
   // mBedFX can identify a /p/ share as a Reel. Use its single matching
   // clip directly and keep video evidence if only a poster is available.
   const single=Array.isArray(post.media)&&post.media.length===1?post.media[0]:null;
@@ -434,7 +449,8 @@ async function instagramVideo(response,relay,source,get) {
   return get(target.href);
 }
 
-async function download(source,platform,provider,net,signal,slots,evidence,hasRoom) {
+async function download(item,platform,provider,net,signal,slots,evidence,hasRoom) {
+  const {source,position}=item;
   const redditFallback=platform==='reddit'&&provider==='ez';
   // Use the canonical landing URL from RedditEZ to leave time for the video fetch.
   const target=redditFallback?'https://embedez.com/download?q=https://reddit.com'+new URL(source).pathname:
@@ -442,8 +458,10 @@ async function download(source,platform,provider,net,signal,slots,evidence,hasRo
   const get=url=>net(url,{redirect:'manual',signal,
     headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
   if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
-    const post=await instagramPost(source,target,get,signal,slots,evidence);
+    const post=await instagramPost(item,target,get,signal,slots,evidence);
     if(post)return post;
+    // Neither a card nor a backup provider can verify a particular slide.
+    if(position)return {status:'source'};
     if(signal.aborted)return {status:'timeout'};
   }
   let card=await get(target);
@@ -512,11 +530,13 @@ async function download(source,platform,provider,net,signal,slots,evidence,hasRo
   return file.response?{files:[file],context}:file;
 }
 
-async function acquire(source,platform,net,slots,fallback,evidence,budget,fxAvailable) {
+async function acquire(item,platform,net,slots,fallback,evidence,budget,fxAvailable) {
+  const {source,position}=item;
   const started=Date.now();
   const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
   const hasRoom=count=>!budget||budget.limits.fetches-budget.fetches>=DELIVERY_RESERVE+count;
-  let providers=fallback?sources[platform]:sources[platform].slice(0,1);
+  if(position&&!hasRoom(3))return {status:'source'};
+  let providers=position?['mbed']:fallback?sources[platform]:sources[platform].slice(0,1);
   let status='source';
   for(let index=0;index<providers.length;index++) {
     const first=index===0&&providers.length>1;
@@ -536,7 +556,7 @@ async function acquire(source,platform,net,slots,fallback,evidence,budget,fxAvai
     const timer=startupMs?setTimeout(()=>early.abort(),startupMs):null;
     const abort=startupMs?AbortSignal.any([deadline,early.signal]):deadline;
     try {
-      const result=await download(source,platform,providers[index],net,abort,slots,evidence,hasRoom);
+      const result=await download(item,platform,providers[index],net,abort,slots,evidence,hasRoom);
       if(result.files||result.status==='protected')return result;
       if(result.status!=='source')status=result.status;
     } catch {
@@ -646,7 +666,7 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
   try {
     const item=identity(link);
     if(!item)return false;
-    const {id,source}=item;
+    const {id}=item;
     const cached=ctx.media.bucket,key=KEY_PREFIX+await hash(id),now=clock();
     let object=await cached.head(key);
     const expired=object&&Number(object.customMetadata?.expires)<=now;
@@ -676,7 +696,7 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
           }
           return fxReady;
         };
-        const media=await acquire(source,link.platform,net,slots,fallback,evidence,ctx.budget,fxAvailable);
+        const media=await acquire(item,link.platform,net,slots,fallback,evidence,ctx.budget,fxAvailable);
         if(evidence.video)link.videoExpected=true;
         if(!media.files)return unavailable(media.status);
         const expires=now+RETENTION;
