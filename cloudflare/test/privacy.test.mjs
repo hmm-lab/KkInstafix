@@ -10,7 +10,7 @@ import {VERSION} from '../src/version.js';
 const origin='https://bot.example',secret='webhook-secret-test',calls=[];
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const bundle=new URL('../dist/worker.js',import.meta.url);
-let nextError;
+let nextError,replyReceipt,deleteFailure;
 const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundle.pathname,
   d1Databases:{DB:'privacy-test'},r2Buckets:{MEDIA_BUCKET:'must-stay-unused'},compatibilityDate:'2026-08-06',
   bindings:{ALLOWED_CHAT_IDS:'-101,-102',CONFIG_KEY:'ab'.repeat(32),SETUP_HASH:digest('setup'),RELEASE_BUILD:'b'.repeat(40),
@@ -24,9 +24,16 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
       if(error==='unconfirmed')return new Response('Unknown result',{status:502});
       return Response.json({ok:false,error_code:400,description:error},{status:400});
     }
+    if(method==='sendMessage'&&replyReceipt) {
+      return Response.json({ok:true,result:replyReceipt(calls.at(-1).data)});
+    }
+    if(method==='deleteMessage'&&deleteFailure) {
+      if(deleteFailure==='timeout')return new Response('Unknown result',{status:502});
+      return Response.json({ok:false,error_code:403,description:'Forbidden'},{status:403});
+    }
     const result=method==='getMe'?{id:765,is_bot:true,username:'ExampleBot',can_read_all_group_messages:false}:
       method==='getWebhookInfo'?{url:origin+'/webhook',allowed_updates:['message']}:
-      method==='getChatMember'?{status:calls.at(-1).data.chat_id===-101?'administrator':'member'}:
+      method==='getChatMember'?calls.at(-1).data.chat_id===-101?{status:'administrator',can_delete_messages:true}:{status:'member'}:
       method==='sendMessage'?{message_id:128}:true;
     return Response.json({ok:true,result});
   }});
@@ -66,6 +73,7 @@ test('deployed bundle excludes media senders, rejects saved URLs even with R2 an
   assert.equal(health.saved_media,false);
   assert.equal(health.provider_options,4);
   assert.equal(health.external_previews,'opt-in');
+  assert.equal(health.remove_original,'confirmed-link-only');
   assert.doesNotMatch(JSON.stringify(health),/-101|-102/);
   for(const method of ['GET','HEAD'])assert.equal((await mf.dispatchFetch(origin+'/saved/daily/example/file',{method})).status,410);
   assert.equal((await send('/admin/check-providers',{},{Authorization:'Bearer admin'})).status,410);
@@ -304,6 +312,111 @@ test('only a confirmed preview rejection retries once using the official link',a
   await update(msg('/embeds off'));
 });
 
+// Exercise the deployed bundle with the same-chat reply snapshot returned
+// by Telegram. Other tests deliberately use a minimal receipt with no snapshot.
+async function deliver(source,{change,sendError,deleteError}={}) {
+  const body={update_id:++seq,message:source};
+  calls.length=0;
+  replyReceipt=data=>{
+    const sent={message_id:128,chat:source.chat,from:{id:765,is_bot:true},text:data.text,
+      message_thread_id:data.message_thread_id,reply_to_message:source};
+    return change?change(sent):sent;
+  };
+  nextError=sendError;
+  deleteFailure=deleteError;
+  try {
+    const res=await hook(body);
+    assert.equal(res.status,200);
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'));
+    const state=await db.prepare('SELECT state FROM deliveries WHERE update_id=?').bind(seq).first();
+    return {body,methods:calls.map(c=>c.method),state:state?.state};
+  } finally {replyReceipt=undefined;nextError=undefined;deleteFailure=undefined;}
+}
+
+test('only a confirmed automatic replacement removes the sender’s link-only message in either group',async()=>{
+  const raw='https://www.instagram.com/reel/C6bfaFzIqqR/?igsh=tracking',clean=raw.split('?')[0];
+  for(const chat of [-101,-102]) {
+    const source=msg(raw,chat,{message_id:72,entities:[{type:'url',offset:0,length:raw.length}],
+      message_thread_id:7,is_topic_message:true,reply_to_message:{message_id:64,text:'parent'}});
+    const {methods,state,body}=await deliver(source);
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(calls[0].data.text,clean);
+    assert.equal(calls[0].data.reply_parameters.message_id,source.message_id);
+    assert.equal(calls[0].data.message_thread_id,7);
+    assert.deepEqual(calls[1].data,{chat_id:chat,message_id:72});
+    assert.equal(state,'link_removed');
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.equal(calls.length,2);
+  }
+  const second='https://youtu.be/Q1rA02?t=11';
+  const multi=msg('  '+raw+'\n'+second+'  ', -101,{chat:{id:-101,type:'group'}});
+  assert.deepEqual((await deliver(multi)).methods,['sendMessage','deleteMessage']);
+  assert.equal(calls[0].data.text,clean+'\n'+second);
+  assert.deepEqual(calls[1].data,{chat_id:-101,message_id:11});
+});
+
+test('preserves originals with any surrounding text, partial links, media, captions or commands',async()=>{
+  const raw='https://x.com/name/status/123';
+  const span={type:'url',offset:0,length:raw.length};
+  for(const source of [
+    msg('Look '+raw),msg(raw+' here'),msg(raw+' 😊'),msg(raw+'!'),msg('('+raw+')'),
+    msg(raw+' https://other.example/abc'),msg(raw+' https://instagram.com/p/ABC/?token=secret'),
+    msg(raw+' https://x.com/other/status/123',-101,{entities:[span]}),
+    msg(raw+'comment',-101,{entities:[span]}),msg(raw+' words',-101,{entities:[span]}),
+    msg(raw,-101,{entities:[span,{...span,type:'bold'}]}),
+    msg(undefined,-101,{caption:raw,photo:[{file_id:'image'}],caption_entities:[span]}),
+    msg(undefined,-101,{caption:raw,video:{file_id:'video'}}),
+    msg(raw,-101,{photo:[{}]}),msg(raw,-101,{document:{}}),msg(raw,-101,{caption:'keep this'}),
+    msg(raw,-101,{media_group_id:'album'}),msg(raw,-101,{animation:{}}),msg(raw,-101,{live_photo:{}}),
+    msg(raw,-101,{edit_date:1750000001}),msg(raw,-101,{unrecognised_attachment:{}}),
+    msg('/clean '+raw),msg('/clean',-101,{reply_to_message:msg(raw)}),msg('/help')
+  ]) {
+    const {methods}=await deliver(source);
+    assert.ok(!methods.includes('deleteMessage'),source.text??'caption');
+  }
+  for(const source of [msg(raw,-999),msg(raw,45),msg(raw,-101,{forward_origin:{}}),
+    msg(raw,-101,{entities:[{...span,type:'spoiler'}]}),msg(raw,-101,{has_protected_content:true})])
+    assert.deepEqual((await deliver(source)).methods,[]);
+  await update(msg('/optout'));
+  assert.deepEqual((await deliver(msg(raw))).methods,[]);
+  await update(msg('/optin'));
+});
+
+test('uncertain, mismatched and edited reply receipts cannot trigger deletion',async()=>{
+  const source=msg('https://x.com/name/status/123');
+  for(const fields of [{message_id:0},{message_id:source.message_id},{chat:{id:-102}},{from:{id:76,is_bot:true}},
+    {text:'partial'},{reply_to_message:undefined},{reply_to_message:{...source,text:source.text+' extra'}},
+    {reply_to_message:{...source,edit_date:1750000001}},{reply_to_message:{...source,photo:[{}]}},
+    {reply_to_message:{...source,chat:{id:-102}}},{reply_to_message:{...source,from:{id:88}}},
+    {reply_to_message:{...source,message_id:33}},{reply_to_message:{...source,date:1750000001}}]) {
+    assert.deepEqual((await deliver(source,{change:sent=>({...sent,...fields})})).methods,['sendMessage']);
+  }
+  for(const sendError of ['unconfirmed','Bad Request: chat not found'])
+    assert.deepEqual((await deliver(source,{sendError})).methods,['sendMessage']);
+});
+
+test('a failed delete never duplicates a reply or retries deletion on webhook replay',async()=>{
+  for(const deleteError of ['forbidden','timeout']) {
+    const {methods,state,body}=await deliver(msg('https://x.com/name/status/123'),{deleteError});
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(state,deleteError==='forbidden'?'delete_denied':'delete_unconfirmed');
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.equal(calls.length,2);
+  }
+});
+
+test('rich and native fallback replies delete only after Telegram confirms a full replacement',async()=>{
+  const raw='https://instagram.com/reel/C6bfaFzIqqR/';
+  await update(msg('/embeds on'));
+  assert.deepEqual((await deliver(msg(raw))).methods,['sendMessage','deleteMessage']);
+  assert.equal(calls[0].data.link_preview_options.url,'https://fxinstagram.com/reel/C6bfaFzIqqR/');
+  const sendError='Bad Request: WEBPAGE_CURL_FAILED';
+  assert.deepEqual((await deliver(msg(raw),{sendError})).methods,['sendMessage','sendMessage','deleteMessage']);
+  assert.equal(calls[1].data.link_preview_options.url,raw);
+  assert.deepEqual((await deliver(msg(raw),{sendError,change:()=>({message_id:0})})).methods,['sendMessage','sendMessage']);
+  await update(msg('/embeds off'));
+});
+
 test('manual replies accept own plain posts and never echo private, hidden or unsupported input',async()=>{
   const link='https://reddit.com/r/videos/comments/abc123/view/?share_id=tracking';
   const reply=extra=>update(msg('/clean',-101,{reply_to_message:msg(link,-101,extra)}));
@@ -335,6 +448,7 @@ test('privacy and reporting work privately without forwarding a report or exposi
   const html=await page.text();
   assert.match(html,/group admin privately/);
   assert.match(html,/Automatic replies/);
+  assert.match(html,/permanently delete the original link-only message/);
   assert.match(html,/\/optout/);
   assert.match(html,/\/optin/);
   assert.match(html,/\/embeds on/);
@@ -421,8 +535,30 @@ test('one queued delivery check only inspects the bot itself and stores aggregat
   assert.ok(members.every(c=>c.data.user_id===765));
   assert.deepEqual(members.map(c=>c.data.chat_id).sort(),[-101,-102]);
   const receipt=await db.prepare("SELECT nonce FROM release_checks WHERE nonce LIKE 'delivery:%'").first();
-  assert.equal(receipt.nonce,'delivery:webhook=1:active=2:admins=1:privacyOff=0');
+  assert.equal(receipt.nonce,'delivery:webhook=1:active=2:admins=1:privacyOff=0:delete=1');
   calls.length=0;
   assert.equal((await schedule()).status,200);
   assert.deepEqual(calls,[]);
+});
+
+test('the immediate delivery check is single-use, short-lived, build-specific and read-only on Telegram',async()=>{
+  calls.length=0;
+  const token=digest('test-challenge'),revision='b'.repeat(40);
+  const probe=t=>send('/admin/check-delivery',{},{Authorization:'Bearer '+t});
+  const insert=(build,ts)=>db.prepare('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)')
+    .bind('verify-delivery:'+digest(token),build,ts).run();
+  const now=Math.floor(Date.now()/1000);
+  assert.equal((await probe(token)).status,403);
+  await insert(revision,now-310);
+  assert.equal((await probe(token)).status,403);
+  await insert('c'.repeat(40),now);
+  assert.equal((await probe(token)).status,403);
+  await insert(revision,now);
+  assert.equal((await probe(digest('wrong'))).status,403);
+  assert.equal((await send('/admin/status',{},{Authorization:'Bearer '+token})).status,403);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(await (await probe(token)).json(),{ok:true});
+  assert.equal((await probe(token)).status,403);
+  assert.deepEqual(calls.map(c=>c.method).sort(),['getChatMember','getChatMember','getMe','getWebhookInfo']);
+  assert.ok(calls.filter(c=>c.method==='getChatMember').every(c=>c.data.user_id===765));
 });
