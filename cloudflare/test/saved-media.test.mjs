@@ -1258,6 +1258,124 @@ test('TikTok downloads follow the observed v19 clip path and reject unrelated re
   }
 });
 
+test('indexed Instagram shares isolate the selected photo, video and full album in storage',async()=>{
+  const source='https://instagram.com/p/Selected/';
+  const base='https://mbedfx.app/_media/ig%3Ap%3ASelected/';
+  const api='https://mbedfx.app/_api/v1?'+new URLSearchParams({url:source});
+  const media=Array.from({length:5},(_,i)=>({kind:i===4?'video':'image',url:base+i}));
+  const cdn='https://scontent-abc-2.cdninstagram.com/v/t51.123-15/selected.jpg?token=private';
+  mediaResponse=u=>{
+    if(u.href===api)return Response.json({post:{platform:'ig',canonical:source,media,text:'A day out'}});
+    if(u.href===base+1)return Response.redirect(cdn,302);
+    if(u.href===base+4)return file(video,'video/mp4');
+    return file(image,'image/jpeg');
+  };
+  try {
+    await resetBurst();
+    const album=await post(source,-8010);
+    assert.equal(album.media.length,4);
+    downloads.length=0;
+    const photo=await post('Look https://www.instagram.com/user/p/Selected/?igsh=hidden&img_index=2',-8011);
+    assert.deepEqual(downloads,[api,base+1,cdn]);
+    assert.ok(photo.photo);
+    assert.ok(album.media.every(item=>item.media!==photo.photo));
+    assert.match(photo.caption,/img_index=2/);
+    assert.match(photo.caption,/A day out/);
+    assert.doesNotMatch(JSON.stringify(photo),/private|hidden/);
+    downloads.length=0;
+    await resetBurst();
+    const clip=await post(source+'?img_index=5',-8012);
+    assert.deepEqual(downloads,[api,base+4]);
+    assert.ok(clip.video&&clip.supports_streaming);
+    assert.notEqual(clip.video,photo.photo);
+    downloads.length=0;
+    assert.equal((await post(source+'?img_index=2',-8013)).photo,photo.photo);
+    assert.equal((await post(source+'?img_index=5',-8014)).video,clip.video);
+    const reused=await post(source,-8015);
+    assert.deepEqual(reused.media.map(item=>item.media),['album-0','album-1','album-2','album-3']);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('indexed Instagram shares never substitute an unverified slide, card or another provider',async()=>{
+  const source='https://instagram.com/p/NoMatch/',url=source+'?img_index=2';
+  const base='https://mbedfx.app/_media/ig%3Ap%3ANoMatch/';
+  const first={kind:'image',url:base+0},second={kind:'image',url:base+1};
+  const api='https://mbedfx.app/_api/v1?'+new URLSearchParams({url:source});
+  try {
+    for(const [i,change] of [
+      {media:[first]}, {media:[first,first]}, {media:[first,{...second,still:true}]},
+      {media:[first,{...second,url:base+'1?other=1'}]}, {media:[first,{...second,kind:'audio'}]},
+      {canonical:'https://instagram.com/p/Another/'}, {canonical:'https://instagram.com/reel/NoMatch/'},
+      {sensitive:true}, {media:null}, null,
+    ].entries()) {
+      await resetBurst();
+      downloads.length=0;
+      mediaResponse=u=>u.href===api?(change?Response.json({post:{platform:'ig',canonical:source,media:[first,second],...change}}):
+        new Response(null,{status:503})):card('og:image',base+0);
+      const sent=await post(url,-8020-i);
+      assert.deepEqual(downloads,[api]);
+      assert.match(sent.text,/img_index=2/);
+      if(change?.sensitive)assert.equal(sent.link_preview_options.is_disabled,true);
+      else assert.equal(new URL(sent.link_preview_options.url).search,'?img_index=2');
+    }
+    downloads.length=0;
+    for(const [i,query] of ['0','-1','02','1.5','2&img_index=1','9007199254740993'].entries()) {
+      assert.ok((await post(source+'?img_index='+query,-8040-i)).text);
+    }
+    assert.ok((await post('https://instagram.com/reel/NoMatch/?img_index=2',-8049)).text);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('indexed Instagram requests leave room for delivery even on a failed or invalid response',async()=>{
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{}};
+  const source='https://instagram.com/p/GuardSlide/',base='https://mbedfx.app/_media/ig%3Ap%3AGuardSlide/';
+  const api='https://mbedfx.app/_api/v1?'+new URLSearchParams({url:source});
+  for(const [remaining,invalid] of [[14,false],[15,false],[15,true]]) {
+    const budget=new InvocationBudget(),seen=[];
+    budget.fetches=budget.limits.fetches-remaining;
+    const net=budget.network(async url=>{
+      seen.push(url);
+      if(invalid)throw new Error('provider unavailable');
+      if(url===api)return Response.json({post:{platform:'ig',canonical:source,
+        media:[0,1].map(i=>({kind:'image',url:base+i}))}});
+      return Response.redirect('https://unrelated.example/v/t51.123-15/post.jpg',302);
+    });
+    const link={platform:'instagram',url:source+'?img_index=2'};
+    assert.equal(await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true}),false);
+    assert.deepEqual(seen,remaining<15?[]:invalid?[api]:[api,base+1]);
+    assert.ok(budget.limits.fetches-budget.fetches>=12);
+  }
+});
+
+test('indexed Instagram video retry keeps the position and rejects a poster',async()=>{
+  const source='https://instagram.com/p/SlideRetry/',base='https://mbedfx.app/_media/ig%3Ap%3ASlideRetry/';
+  const api='https://mbedfx.app/_api/v1?'+new URLSearchParams({url:source});
+  let ready=false;
+  mediaResponse=u=>{
+    if(u.href===api)return Response.json({post:{platform:'ig',canonical:source,
+      media:[{kind:'video',url:base+0},{kind:'image',url:base+1}]}});
+    return ready?file(video,'video/mp4'):file(image,'image/jpeg');
+  };
+  try {
+    await resetBurst();
+    downloads.length=0;
+    const sent=await post(source+'?img_index=1',-8050);
+    assert.deepEqual(downloads,[api,base+0]);
+    assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-8050').first();
+    ready=true;
+    downloads.length=0;
+    await callback(-8050,row.bot_msg_id,'a:media');
+    assert.deepEqual(downloads,[api,base+0]);
+    const updated=methods.find(call=>call.method==='editMessageMedia').body.media;
+    assert.equal(updated.type,'video');
+    assert.match(updated.caption,/img_index=1/);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
 test('valid Instagram carousels and Reddit galleries send up to four photos with context',async()=>{
   const ig='https://instagram.com/p/Carousel/';
   const reddit='https://www.reddit.com/r/pics/comments/galleryid/a_gallery/';
@@ -1617,6 +1735,8 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
   const cases=[
     ['Instagram large Reel','https://instagram.com/reel/DgvA7Vbhc6P/','ig:/reel/DgvA7Vbhc6P','video',20_000_000],
     ['Instagram carousel','https://instagram.com/p/DKMv_h9o_Oj/','ig:/p/DKMv_h9o_Oj','album'],
+    ['Instagram selected photo','https://instagram.com/p/DKMv_h9o_Oj/?img_index=2','ig:/p/DKMv_h9o_Oj?img_index=2','photo'],
+    ['Instagram selected video','https://instagram.com/p/DKMv_h9o_Oj/?img_index=5','ig:/p/DKMv_h9o_Oj?img_index=5','video'],
     ['Facebook Reel','https://facebook.com/reel/1134423309335584/','fb:/reel/1134423309335584','video'],
     ['Reddit video and sound','https://reddit.com/r/PublicFreakout/comments/fcim8n/','reddit:fcim8n','audio'],
     ['TikTok short link','https://vm.tiktok.com/ZGdX34HQg/','tiktok:7708770474159033608','audio'],
@@ -1639,6 +1759,7 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
     for(const [i,[name,url,key,expected,minBytes]] of cases.entries())await t.test(name,async()=>{
       await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
       trace.length=0;
+      downloads.length=0;
       const chat=-600-i;
       const sent=await post('Playback check '+url,chat);
       assert.match(sent?.caption??sent?.media?.[0]?.caption??sent?.text??'',/Playback check/);
@@ -1652,12 +1773,21 @@ test('live provider playback for the release samples', {skip:process.env.KKINSTA
         assert.equal(groups.length,2);
         assert.equal(groups[1].body.uploads.length,objects.length);
         assert.equal(groups[1].result.length,objects.length);
+      } else if(expected==='photo') {
+        assert.ok(sent.photo,'Delivery must use a Telegram photo');
+        assert.match(root.httpMetadata.contentType,/^image\//);
       } else {
         assert.ok(sent.supports_streaming,'Delivery must use a Telegram video');
         if(minBytes) {
           assert.ok(sent.upload,'Large fixture must use streamed multipart delivery');
           assert.ok(root.size>minBytes);
         }
+      }
+      const position=new URL(url).searchParams.get('img_index');
+      if(position) {
+        const files=downloads.filter(raw=>new URL(raw).pathname.startsWith('/_media/ig%3Ap%3ADKMv_h9o_Oj/'));
+        assert.deepEqual(files,['https://mbedfx.app/_media/ig%3Ap%3ADKMv_h9o_Oj/'+(Number(position)-1)]);
+        assert.ok(trace.length<=3);
       }
       for(const [index,object] of objects.entries()) {
         assert.ok(object?.size>0);

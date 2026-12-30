@@ -514,3 +514,17 @@ and the packaged media route. Tests cover a split closing tag, excessive or
 unclosed styles, unexpected redirect hosts, non-JPEG content, video evidence,
 gallery covers, cache reuse, disabled fallback and the delivery request reserve.
 Provider order, scheduled checks, expiry and storage caps stay unchanged.
+
+## Instagram carousel selection, 30 December 2026
+
+The public carousel sample `DKMv_h9o_Oj` returned 17 ordered items from
+mBedFX. The first and second photos were distinct JPEGs at 1440 × 1800
+and 1440 × 1796 pixels. The fifth item was a 720 × 898 H.264 video.
+All three files served by the local Worker matched the corresponding
+provider downloads byte for byte. Telegram delivery was simulated.
+
+The Worker translates the shared one-based position to the zero-based
+media path and checks both the shortcode and the slot in the returned list.
+The photo requests followed one approved Instagram CDN redirect each.
+The MP4 came directly from mBedFX. The normal album path, preview
+catalogue and scheduled probes are unchanged.
