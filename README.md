@@ -2,9 +2,11 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.2.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. It leaves the original message in place.
+KkInstafix **3.3.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
 
 ## How to use it
+
+**Only new messages made entirely of supported links can be removed.** The bot keeps messages with other text, unsupported links, captions or media. It also keeps the original if Telegram cannot confirm the exact replacement and unchanged source. Removal is permanent. There is no stored copy or undo command. Use `/clean` for a manual reply that leaves the original intact, or send `/optout` before sharing.
 
 Paste up to eight public post links in a message or caption. The bot replies once with the cleaned links, omitting the surrounding conversation. Instagram, Reddit, TikTok, X and YouTube are supported. It ignores other conversations, forwarded messages, hidden links, spoilers, code, edits and posts where previews are disabled.
 

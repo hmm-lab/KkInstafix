@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-30
+
+### Changed
+
+- Remove new link-only originals in approved groups after Telegram confirms a complete automatic reply and an unchanged source. Keep originals with text, unsupported links, captions or attachments.
+- Preserve manual `/clean` requests, opted-out messages and ambiguous deliveries. Never retry a deletion or repost after a failed delete.
+- Include the bot's delete permission in aggregate delivery checks and document the new behaviour in help and the privacy notice.
+
 ## [3.2.0] - 2026-12-30
 
 ### Added

@@ -1,10 +1,16 @@
 # KkInstafix on Cloudflare
 
-## Version 3.2.0
+## Version 3.3.0
 
 The production entry point is `src/worker.js`. It accepts commands and visible post links in approved groups. It discards unrelated messages before database admission. For eligible posts the Worker checks the sender’s group preference, claims the update once and sends a text reply with cleaned HTTPS links. Telegram may preview the first link. The Worker never opens the destination, inspects media or checks post visibility. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
 An `/optout` records only the sender ID and group ID in the existing preference table and clears external preview permission. `/optin` removes the opt-out. An explicit `/clean` uses the original site regardless of preferences. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records, opt-outs and preview permissions. No new post bodies, links, media or per-user usage statistics are stored.
+
+## Link-only replacement
+
+The Worker sends the cleaned reply first. It permits a single deletion attempt only for new automatic posts consisting entirely of supported plain URLs. It checks every token and requires the Telegram receipt to match the bot, chat, source message, sender and full cleaned text. A missing, changed or edited source snapshot prevents deletion. Commands, media, captions, mixed text, extra unsupported links and past history stay untouched. A confirmed text reply is sufficient even if Telegram displays no preview.
+
+The durable sending claim prevents duplicate replies and deletion retries. The delivery state records `link_removed`, `delete_denied` or `delete_unconfirmed` without saving post content. A timeout can leave the result unknown. The bot cannot restore a deleted source.
 
 ## External preview consent
 
@@ -17,7 +23,7 @@ An `/optout` records only the sender ID and group ID in the existing preference 
 - Use the existing Worker, webhook and D1 database. Keep `CONFIG_KEY`, `WEBHOOK_SECRET` and the encrypted bot token. Keep the existing webhook URL and set `RELEASE_BUILD` to the full commit SHA.
 - Set secret `ALLOWED_CHAT_IDS` to one or two comma-separated negative group IDs with no spaces. Missing, invalid or duplicate values disable group access. Keep the values out of Git, logs and public configuration. No command adds a group.
 - Keep production and staging separate. For managed releases configure `ADMIN_HASH` and `RELEASE_CHAT_ID`, and use the approved staging test group for the staging release chat. Never set `RELEASE_DRILL` manually in production.
-- Explain automatic replies, optional `/embeds` and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. The bot needs ordinary message delivery plus permission to send text and link previews. Telegram already delivers messages to group admins. For a non-admin bot, disabling Group Privacy in BotFather and re-adding the bot enables delivery. That setting applies to all groups, so limit membership to approved groups. The Worker independently checks the allowlist. It needs no deletion privileges.
+- Explain link-only replacement, optional `/embeds` and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. For removal, the bot needs administrator status in basic groups and the Delete Messages right in supergroups. Telegram already delivers messages to admins. Leave other administrative rights off where possible. The Worker independently checks the group allowlist.
 - New activations subscribe only to messages. Existing webhooks may still receive older update types. The Worker discards those updates. Do not reset the bot token or drop pending updates to upgrade.
 - Leave R2 unbound. Keep lifecycle expiry and private access on the legacy bucket until objects expire. Bucket names in deployment files are retained for environment separation checks.
 - Run the existing hourly cron at `17 * * * *` UTC. It deletes expired records in batches of up to 250 per table. Delivery IDs and legacy posts and counts have a 24-hour target. Daily usage counters have a seven-day target. Cleanup can lag if the free budget is exhausted. No provider checks run.
@@ -30,7 +36,9 @@ The managed staging drill checks the designated Telegram release receipt, a succ
 
 For a one-time Telegram delivery check, an operator with D1 access can insert a `release_checks` row with nonce `check-delivery:<full release SHA>`, the matching build and current Unix timestamp. The next hourly cleanup consumes a matching request less than one hour old. It checks the bot's own membership, privacy flag and webhook, without messaging any group. A `delivery:` receipt contains aggregate results only. Actual preview rendering still depends on Telegram and the original site.
 
-Record the current deployment and version before promotion. Roll back to 3.1.0 for automatic native-only service and recheck health and privacy. Retire the consent key before re-enabling external previews after a rollback so new opt-outs remain effective. A live rollback to 2.x or Python would restore legacy provider and media access.
+For immediate verification, generate a random 32-byte value and encode it in lowercase hex. Insert `verify-delivery:<SHA-256 of the hex string>` as the nonce, with the current build and timestamp. Within five minutes, POST to `/admin/check-delivery` with that single-use value as a bearer token. Only the operator's D1 receipt shows the aggregate results, including the number of approved groups in which the bot reports the deletion right. No Telegram message is sent or removed by either check.
+
+Test a link-only message and then a link with a caption in staging. Only the first should be replaced. Check `remove_original` is `confirmed-link-only` on `/health`. Record the current deployment and version before promotion. Roll back to 3.2.0 to stop new deletions while retaining preview preferences. Recheck health and privacy after rollback. Previously deleted messages cannot be recovered.
 
 <details>
 <summary>Historical 2.x runbook. Obsolete permissions, release drills and storage settings appear below.</summary>
