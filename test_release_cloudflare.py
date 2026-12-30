@@ -186,7 +186,7 @@ def test_failed_version_upload_leaves_d1_untouched(tmp_path):
 
 def test_staging_artifact_records_checks_digest_and_verified_rollback(tmp_path, monkeypatch):
     client = FakeClient()
-    evidence = {'restore': 123, 'cron': 124}
+    evidence = {'clean': 123, 'cron': 124}
     monkeypatch.setattr(release, 'staging_drill', lambda *args: evidence)
     path = tmp_path / 'staging.json'
     result = release.deploy(client, 'bundle', '2.4.1', BUILD, SCHEMA, MIGRATIONS, path, 5, drill_timeout=1)
@@ -248,9 +248,9 @@ def test_migration_rejects_an_altered_ledgered_file():
 def test_release_multipart_preserves_required_bindings_and_attests_to_build():
     meta = release.metadata(CONFIG, BUILD)
     assert {b['name'] for b in meta['bindings'] if b['type'] == 'inherit'} == {
-        'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
-    assert {b['type'] for b in meta['bindings']} == {'d1', 'inherit', 'plain_text', 'r2_bucket'}
-    assert {'type': 'r2_bucket', 'name': 'MEDIA_BUCKET', 'bucket_name': CONFIG['media_bucket']} in meta['bindings']
+        'ALLOWED_CHAT_IDS', 'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
+    assert {b['type'] for b in meta['bindings']} == {'d1', 'inherit', 'plain_text'}
+    assert not any(b['name'] == 'MEDIA_BUCKET' for b in meta['bindings'])
     assert 'limits' not in meta
     assert meta['usage_model'] == 'standard'
     body, kind = release.upload_body(CONFIG, 'export default {};', BUILD)

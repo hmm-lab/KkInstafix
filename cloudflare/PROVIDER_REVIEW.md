@@ -1,3 +1,9 @@
+# Provider retirement — 30 December 2026
+
+Version 3.0.0 disables all third-party preview providers in production. The operator selected manual cleaning with Telegram previews for original destinations. No provider is selected, probed or used as a fallback. Previous preferences are dormant. An unsupported URL gets no preview request. A missing Telegram preview leaves the official link available.
+
+The production tests check outgoing hosts and methods, cleaned links, both group permissions, discarded ordinary posts and the retired storage routes. Earlier provider measurements below apply only to archived versions.
+
 # Provider refresh — 15 November 2026
 
 The running Worker and legacy Python bot share the refreshed catalogue through

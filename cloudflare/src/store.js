@@ -189,20 +189,22 @@ export class Store {
       optout_users:data[4].results.map(r=>r.user_id),user_settings:data[5].results,
       recovery_retention:data[6].results[0]?.override_days??0};
   }
-  async cleanup(now) {
+  async cleanup(now,privateMode=false) {
     // Each delete is bounded; indexed retention predicates avoid large hourly write bursts.
     const expired=(table,condition,...params)=>this.stmt(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} AS target WHERE ${condition} LIMIT 250)`,...params);
-    const expiredRecovery=table=>expired(table,`ts<? OR (ts<? AND ${recoveryDays}=1)`,now-7*86400,now-86400);
+    const cutoff=now-(privateMode?1:7)*86400;
+    const expiredRecovery=table=>privateMode?expired(table,'ts<?',cutoff):expired(table,`ts<? OR (ts<? AND ${recoveryDays}=1)`,now-7*86400,now-86400);
     await this.db.batch([
-      expired('deliveries','ts<?',now-7*86400),
+      expired('deliveries','ts<?',cutoff),
+      ...(privateMode?[expired('chat_stats','last_ts<?',cutoff)]:[]),
       expired('recent_events','ts<?',now-3600),
       expired('rate_events','ts<?',now-3600),
       expiredRecovery('rewritten_messages'),
       expiredRecovery('message_originals'),
       expiredRecovery('post_controls'),
       expiredRecovery('post_operations'),
-      expired('post_activity','last_action_at<? OR NOT EXISTS(SELECT 1 FROM post_controls p WHERE p.chat_id=post_activity.chat_id AND p.bot_msg_id=post_activity.bot_msg_id)',(now-7*86400)*1000),
-      expired('backup_restore_receipts','ts<?',now-7*86400),
+      expired('post_activity','last_action_at<? OR NOT EXISTS(SELECT 1 FROM post_controls p WHERE p.chat_id=post_activity.chat_id AND p.bot_msg_id=post_activity.bot_msg_id)',cutoff*1000),
+      expired('backup_restore_receipts','ts<?',cutoff),
       expired('release_checks','ts<?',now-86400),
       expired('free_daily_usage','day<?',new Date((now-7*86400)*1000).toISOString().slice(0,10)),
       expired('telegram_media_ids','expires<=?',now),

@@ -19,7 +19,7 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 CLOUDFLARE = ROOT / 'cloudflare'
-REQUIRED_SECRETS = {'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
+REQUIRED_SECRETS = {'ALLOWED_CHAT_IDS', 'ADMIN_HASH', 'CONFIG_KEY', 'RELEASE_CHAT_ID', 'WEBHOOK_SECRET'}
 
 
 class ReleaseError(Exception):
@@ -141,8 +141,7 @@ def metadata(config, build, *, keep_setup=False, drill=None):
     bindings = [{'type': 'inherit', 'name': name} for name in inherited]
     if drill:
         bindings.append({'type': 'plain_text', 'name': 'RELEASE_DRILL', 'text': drill})
-    if config.get('media_bucket'):
-        bindings.append({'type': 'r2_bucket', 'name': 'MEDIA_BUCKET', 'bucket_name': config['media_bucket']})
+    # Retain bucket identifiers for migration checks only. The Worker has no media access.
     return {'main_module': 'worker.js', 'compatibility_date': config['compatibility_date'],
             'usage_model': config['usage_model'],
             'bindings': [{'type': 'd1', 'name': 'DB', 'database_id': config['database_id']},
@@ -224,19 +223,19 @@ def telegram_check(client, candidate, build, timeout):
 
 
 def staging_drill(client, candidate, build, drill, timeout):
-    print('In the staging release chat, export and re-import a full backup of at least 32 KiB. '
-          'The release will also wait for scheduled cleanup and a provider probe.', flush=True)
+    print('In the approved staging release group send /clean with a public post URL. '
+          'Verify the cleaned link while waiting for scheduled cleanup.', flush=True)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         check_ownership(client, candidate)
         [rows] = client.query(
             f"SELECT nonce, ts FROM release_checks WHERE build='{build}' "
-            f"AND nonce IN ('restore:{drill}', 'cron:{drill}')"
+            f"AND nonce IN ('clean:{drill}', 'cron:{drill}')"
         )
         if len(rows) == 2:
             return {row['nonce'].split(':')[0]: row['ts'] for row in rows}
         time.sleep(15)
-    raise ReleaseError('Staging did not confirm the backup restore and scheduled work')
+    raise ReleaseError('Staging did not confirm link cleaning and scheduled work')
 
 
 def preflight(client, schema, migrations):
@@ -300,7 +299,7 @@ def main():
     parser.add_argument('--target', choices=('production', 'staging'), default='production')
     parser.add_argument('--build', default=os.environ.get('GITHUB_SHA'))
     parser.add_argument('--canary-timeout', type=int, default=360)
-    parser.add_argument('--staging-drill-timeout', type=int, help='Require live restore, cron and rollback on staging')
+    parser.add_argument('--staging-drill-timeout', type=int, help='Require live link cleaning, cron and rollback on staging')
     args = parser.parse_args()
     if args.staging_drill_timeout is not None and (args.target != 'staging' or args.staging_drill_timeout < 1):
         parser.error('--staging-drill-timeout requires staging and a positive duration')

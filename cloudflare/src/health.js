@@ -91,7 +91,7 @@ export async function probeURL(url,net=fetch,requireVideo=false) {
   let current=url;
   for(let hop=0;hop<2;hop++) {
     try {
-      const response=await net(current,{redirect:'manual',headers:{'User-Agent':'TelegramBot (like TwitterBot)'},signal:AbortSignal.timeout(2500)});
+      const response=await net(current,{redirect:'manual',headers:{'User-Agent':'KkInstafix/3.0 (+https://github.com/hmm-lab/KkInstafix)'},signal:AbortSignal.timeout(2500)});
       const status=response.status;
       if(status>=300&&status<400) {
         await response.body?.cancel();

@@ -38,7 +38,7 @@ import bot  # noqa: E402
 
 # Telegram's real preview-crawler UA — embed providers whitelist this, so it is
 # the closest thing to "what Telegram sees" when it generates a preview.
-UA = "TelegramBot (like TwitterBot)"
+UA = "KkInstafix/3.0 (+https://github.com/hmm-lab/KkInstafix)"
 
 
 def build_check_urls(platform_filter=None, sample_url=None):

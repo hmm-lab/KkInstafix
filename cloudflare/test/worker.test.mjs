@@ -29,7 +29,7 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const token='123456:abcdefghijklmnopqrstuvwxyz123456789';
 const providerCalls=[];let providerResponse=null;
 const calls=[];let failure=null,editFailure=null,deleteFail=false,backup={};
-const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
+const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:new URL('../dist/legacy-fixture.js',import.meta.url).pathname,
   // The installed workerd binary supports compatibility through 2026-08-06.
   compatibilityDate:'2026-08-06',d1Databases:{DB:'kkinstafix-test'},
   bindings:{CONFIG_KEY:'a1'.repeat(32),SETUP_HASH:hash(bootstrap),ADMIN_HASH:hash(adminKey),RELEASE_CHAT_ID:String(releaseChat),RELEASE_BUILD:releaseBuild,RELEASE_DRILL:releaseDrill,WEBHOOK_SECRET:'webhook-test-secret',WEBHOOK_URL:'https://bot.example/webhook'},

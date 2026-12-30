@@ -55,7 +55,7 @@ function unconfirmedRequest(signal,message) {
   error.timedOut=signal.aborted&&signal.reason?.name==='TimeoutError';
   return error;
 }
-export class Telegram {
+export class TelegramClient {
   constructor(token,net=(input,init)=>fetch(input,init)) {this.token=token;this.net=net;}
   async call(method,data={},timeout=10000) {
     return this.request(method,{headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(timeout)});
@@ -79,6 +79,10 @@ export class Telegram {
     return body.result;
   }
   async send(chat,text,options={}) {return this.call('sendMessage',{chat_id:chat,text,disable_notification:true,...options});}
+}
+
+// Additional operations are used only by the offline v2 regression fixture.
+export class Telegram extends TelegramClient {
   previewProgress(chat,thread,source) {
     let notice;
     const timer=setTimeout(()=>{

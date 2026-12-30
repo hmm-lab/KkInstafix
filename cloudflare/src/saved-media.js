@@ -456,7 +456,7 @@ async function download(item,platform,provider,net,signal,slots,evidence,hasRoom
   const target=redditFallback?'https://embedez.com/download?q=https://reddit.com'+new URL(source).pathname:
     fixedFor(platform==='tiktok'&&provider==='kk'?alternateTikTokSource(source):source,platform,provider).preview;
   const get=url=>net(url,{redirect:'manual',signal,
-    headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept-Encoding':'identity'}});
+    headers:{'User-Agent':'KkInstafix/3.0 (+https://github.com/hmm-lab/KkInstafix)','Accept-Encoding':'identity'}});
   if(platform==='instagram'&&provider==='mbed'&&/\/p\//.test(new URL(source).pathname)) {
     const post=await instagramPost(item,target,get,signal,slots,evidence);
     if(post)return post;

@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-30
+
+### Changed
+
+- Restrict link cleaning to explicit `/clean` requests in approved groups. Return official post links and allow Telegram to preview the first link.
+- Add a privacy notice, private deletion of legacy records and instructions for contacting an admin privately. Shorten cleanup targets for legacy posts, statistics and duplicate records to 24 hours.
+- Verify manual link delivery and hourly cleanup in the staging drill.
+
+### Removed
+
+- Retire automatic reposts, inline processing, provider probes, saved links and media downloads, storage and uploads from the deployed Worker.
+- Remove bundled personal media and disable the commands that sent it.
+
 ## [2.5.12] - 2026-12-30
 
 ### Fixed
