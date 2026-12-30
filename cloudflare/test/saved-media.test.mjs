@@ -1,10 +1,7 @@
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {readFile} from 'node:fs/promises';
 import {Miniflare} from 'miniflare';
 import {InvocationBudget} from '../src/budget.js';
 import {JsonCache} from '../src/cache.js';
@@ -19,7 +16,7 @@ const methods=[],downloads=[];
 const progressText='⏳ Preparing your preview…';
 let mediaResponse,nativeError,nativeDelay=0,fileIdError=false,returnFileIds=false,sendGatewayError=false,deleteDenied=false;
 let telegramResponse;
-const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/worker.js',import.meta.url).pathname,
+const mf=new Miniflare({modules:true,scriptPath:new URL('../dist/legacy-fixture.js',import.meta.url).pathname,
   compatibilityDate:'2026-08-06',d1Databases:{DB:'saved-media-test'},r2Buckets:{MEDIA_BUCKET:'saved-media-test'},
   bindings:{CONFIG_KEY:'d1'.repeat(32),SETUP_HASH:digest(setupKey),ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-456',
     WEBHOOK_SECRET:secret,WEBHOOK_URL:origin+'/webhook'},
@@ -1880,89 +1877,4 @@ test('editing a surviving source can update the native caption then remove obsol
   methods.length=0;
   assert.equal((await edit('I removed the link',200)).status,200);
   assert.deepEqual(methods.map(m=>[m.method,m.body.message_id]),[['deleteMessage',row.bot_msg_id]]);
-});
-
-test('live provider playback for the release samples', {skip:process.env.KKINSTAFIX_LIVE_MEDIA!=='1'},async t=>{
-  const folder=await mkdtemp(join(tmpdir(),'kkinstafix-playback-'));
-  const bucket=await mf.getR2Bucket('MEDIA_BUCKET');
-  const cases=[
-    ['Instagram large Reel','https://instagram.com/reel/DgvA7Vbhc6P/','ig:/reel/DgvA7Vbhc6P','video',20_000_000],
-    ['Instagram carousel','https://instagram.com/p/DKMv_h9o_Oj/','ig:/p/DKMv_h9o_Oj','album'],
-    ['Instagram selected photo','https://instagram.com/p/DKMv_h9o_Oj/?img_index=2','ig:/p/DKMv_h9o_Oj?img_index=2','photo'],
-    ['Instagram selected video','https://instagram.com/p/DKMv_h9o_Oj/?img_index=5','ig:/p/DKMv_h9o_Oj?img_index=5','video'],
-    ['Facebook Reel','https://facebook.com/reel/1134423309335584/','fb:/reel/1134423309335584','video'],
-    ['Reddit video and sound','https://reddit.com/r/PublicFreakout/comments/fcim8n/','reddit:fcim8n','audio'],
-    ['TikTok short link','https://vm.tiktok.com/ZGdX34HQg/','tiktok:7708770474159033608','audio'],
-  ];
-  const trace=[];
-  // Force the URL failure locally to compare the multipart upload against
-  // real provider photos. Never send a sample to a Telegram chat.
-  telegramResponse=(method,body)=>method==='sendMediaGroup'&&!body.uploads?albumFetchError():null;
-  mediaResponse=async (url,request)=>{
-    try {
-      const response=await fetch(url,{method:request.method,headers:request.headers,redirect:'manual',signal:AbortSignal.timeout(25000)});
-      trace.push(url.hostname+' '+response.status);
-      return response;
-    } catch(error) {
-      trace.push(url.hostname+' '+error.name);
-      throw error;
-    }
-  };
-  try {
-    for(const [i,[name,url,key,expected,minBytes]] of cases.entries())await t.test(name,async()=>{
-      await db.prepare("DELETE FROM recent_events WHERE kind='saved-media-write'").run();
-      trace.length=0;
-      downloads.length=0;
-      const chat=-600-i;
-      const sent=await post('Playback check '+url,chat);
-      assert.match(sent?.caption??sent?.media?.[0]?.caption??sent?.text??'',/Playback check/);
-      const root=await bucket.get('daily/'+digest(key));
-      assert.ok(root,'A candidate must reach R2 and Telegram delivery: '+(sent?.text??'')+' ['+trace.join(', ')+']');
-      const objects=[root];
-      if(expected==='album') {
-        assert.ok(sent.media?.length>=2,'Delivery must use a Telegram album');
-        for(const child of root.customMetadata.album.split(','))objects.push(await bucket.get(child));
-        const groups=methods.filter(call=>call.method==='sendMediaGroup');
-        assert.equal(groups.length,2);
-        assert.equal(groups[1].body.uploads.length,objects.length);
-        assert.equal(groups[1].result.length,objects.length);
-      } else if(expected==='photo') {
-        assert.ok(sent.photo,'Delivery must use a Telegram photo');
-        assert.match(root.httpMetadata.contentType,/^image\//);
-      } else {
-        assert.ok(sent.supports_streaming,'Delivery must use a Telegram video');
-        if(minBytes) {
-          assert.ok(sent.upload,'Large fixture must use streamed multipart delivery');
-          assert.ok(root.size>minBytes);
-        }
-      }
-      const position=new URL(url).searchParams.get('img_index');
-      if(position) {
-        const files=downloads.filter(raw=>new URL(raw).pathname.startsWith('/_media/ig%3Ap%3ADKMv_h9o_Oj/'));
-        assert.deepEqual(files,['https://mbedfx.app/_media/ig%3Ap%3ADKMv_h9o_Oj/'+(Number(position)-1)]);
-        assert.ok(trace.length<=3);
-      }
-      for(const [index,object] of objects.entries()) {
-        assert.ok(object?.size>0);
-        const path=join(folder,'sample');
-        const bytes=new Uint8Array(await object.arrayBuffer());
-        if(expected==='album') {
-          const uploaded=methods.find(call=>call.body.uploads).body.uploads[index];
-          assert.equal(uploaded.digest,digest(bytes));
-        }
-        await writeFile(path,bytes);
-        const probe=spawnSync('ffprobe',['-v','error','-show_entries','stream=codec_type,width,height',
-          '-of','json',path],{encoding:'utf8'});
-        assert.ifError(probe.error);
-        assert.equal(probe.status,0,probe.stderr);
-        const {streams}=JSON.parse(probe.stdout);
-        assert.ok(streams.some(stream=>stream.codec_type==='video'&&stream.width>0&&stream.height>0));
-        if(expected==='audio')assert.ok(streams.some(stream=>stream.codec_type==='audio'));
-      }
-    });
-  } finally {
-    mediaResponse=undefined;
-    telegramResponse=undefined;
-    await rm(folder,{recursive:true,force:true});
-  }
 });

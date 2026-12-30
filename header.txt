@@ -53,8 +53,6 @@ TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
 PORT = int(os.environ.get("PORT", 8443))
-IMAGE_FILE = "30364.jpg"
-GENIUS_VIDEO = "genius.mp4"
 # Set DATA_DIR to a Railway persistent volume mount (e.g. /data) so settings,
 # stats and undo records survive redeploys. Defaults to the working directory.
 DB_FILE = os.path.join(os.environ.get("DATA_DIR", "."), "bot_data.sqlite3")

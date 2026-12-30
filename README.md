@@ -2,19 +2,25 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-Telegram bot that rewrites social media links so Telegram previews work better.
+KkInstafix **3.0.0** cleans public post links on request in two approved Telegram groups. Ordinary messages are left alone.
 
-It supports Instagram, Twitter/X, TikTok, Reddit, Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, Spotify, Twitch, iFunny, FurAffinity, DeviantArt, Dribbble, Kick, Weibo, Xiaohongshu (RED), Pinterest, YouTube and FurTrack.
+## How to use it
 
-Cloudflare release: **2.5.12** (legacy Python: **1.54.0**). See [CHANGELOG.md](CHANGELOG.md) for release history.
+Send `/clean` followed by up to eight public post URLs separated by spaces. You can also reply to your own plain link with `/clean` when Telegram includes the original message. If a command goes unanswered, address it to the bot with `/clean@YourBotName`.
 
-The production bot runs on free Cloudflare Workers and D1. The repository includes the separate staging target. Releases require the staging bundle digest, live Telegram delivery, a backup restore, a scheduled run and a verified rollback. See [Cloudflare deployment and behaviour](cloudflare/README.md) for setup, permissions and migrations. The Python setup below remains available for rollback.
+The reply contains links to the original sites. The bot removes tracking parameters and keeps supported details such as timestamps and Instagram carousel positions. Telegram decides whether to render a preview of the first link. Some posts show only a link or a still image.
 
-The bot has conservative daily database allowances and per-request safety budgets. It pauses new processing at its soft cap rather than enabling paid services. See [free-tier safeguards](cloudflare/README.md#free-tier-safeguards-in-231) for limits, shared-account caveats and pause behaviour.
+- Use public links you have permission to share. The bot does not check the visibility or ownership of a post.
+- Full post links work best. Redirects, hidden links, forwarded messages and unsupported destinations are ignored or rejected.
+- Use `/privacy` for the [privacy notice](https://kkinstafix.legend-mysterio.workers.dev/privacy). For copyright or deletion requests, use `/report` for instructions and message a group admin privately.
+- To clear personal records from the previous bot database, send `/deleteme` to the bot privately and confirm there. Telegram history and copies held by others are separate.
 
-Instagram carousel links with `img_index` can deliver the selected photo or video when mBedFX confirms the position. For Reels, the Worker normally tries FxInstagram and then Embeds.now if mBedFX fails. All three share a 26-second download limit.
+The production Worker has no automatic reposts, external preview providers, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
-If vxReddit fails, RedditEZ can recover videos and verified single JPEG photos. For confirmed Reddit videos, Embeds.now provides another download option within the same 22-second limit. See the [saved-media guide](cloudflare/README.md#saved-media) for caption behaviour, controls, and limits.
+See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
+
+<details>
+<summary>Archived 2.x behaviour and Python reference. Do not follow these instructions for 3.x.</summary>
 
 ## Features
 
@@ -51,7 +57,6 @@ If vxReddit fails, RedditEZ can recover videos and verified single JPEG photos. 
 - Welcome message when added to a new group.
 - Telegram file IDs are reused for successfully delivered saved media during its 24-hour lifetime.
 - Webhook secret token support for secure deployments.
-- About / credits commands with custom image support.
 
 ## Default providers
 
@@ -99,9 +104,6 @@ The shared catalogue and current evidence are documented in [the provider review
 - `/preview` — reply to a message (or pass a URL) to see what the link would become (rewritten link, platform/provider, and cleaned version) without reposting it publicly.
 - `/optout` — stop the bot from rewriting/reposting your own links in this chat (no admin needed). `/optin` resumes.
 - `/version` — show the running bot version.
-- `/about`, `/credits`, `/me` — about / credits message.
-- `/mehrab`, `/mo` — send the custom image.
-- `/genius` — send the custom video.
 
 ### Inline
 
@@ -231,8 +233,6 @@ YouTube `youtu.be/<id>`, `/shorts/<id>` and `/live/<id>` URLs (the latter two on
 ## Files
 
 - `bot.py` — main bot code.
-- `30364.jpg` — image used by `/mehrab`, `/mo`, `/about`, `/credits`, `/me`.
-- `genius.mp4` — video used by `/genius`.
 - `Procfile` — start command.
 - `requirements.txt` — Python dependencies.
 - `requirements-dev.txt` — dev dependencies (pytest).
@@ -338,6 +338,4 @@ python tools/check_providers.py --json
 
 It prints an UP/DOWN table with embed (Open Graph) detection and exits with the number of down hosts. **Don't run it from a sandbox with an egress allowlist** — every host will return the same proxy error and the result is meaningless (the script warns when it detects this). Inside Telegram, `/testall <platform>` is the equivalent live check.
 
-## Credits
-
-My name is Mehrab and I love you Motki.
+</details>

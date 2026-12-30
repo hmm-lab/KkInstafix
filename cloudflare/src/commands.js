@@ -49,9 +49,7 @@ export async function command(msg,store,tg,state,ctx={}) {
   const p=parts[1]?.toLowerCase(), k=parts[2]?.toLowerCase();
   if (['start','help'].includes(name)) return reply(HELP);
   if (['version','ping'].includes(name)) return reply(`KkInstafix v${VERSION} · Cloudflare Workers + D1`);
-  if (['about','credits','me'].includes(name)) return reply('💖 <b>About this bot</b>\nMy name is Mehrab and I love you Motki 🥰\n\nThis bot fixes social links so they embed in Telegram. Thanks to the community-maintained embed providers.\n\nMade with love by Mehrab 💖');
-  if (['mehrab','mo','genius'].includes(name)) return tg.call(name==='genius'?'sendVideo':'sendPhoto',{
-    chat_id:chat,[name==='genius'?'video':'photo']:`https://raw.githubusercontent.com/hmm-lab/KkInstafix/main/${name==='genius'?'genius.mp4':'30364.jpg'}`,message_thread_id:msg.message_thread_id});
+  if (['about','credits','me'].includes(name)) return reply('KkInstafix · Original project by Mehrab.');
   if (name==='testcb') return reply('Callback test',{reply_markup:{inline_keyboard:[[{text:'Test',callback_data:'test'}]]}});
   if (['optout','optin'].includes(name)) {
     if (!user) return reply('This command needs an identifiable user.');

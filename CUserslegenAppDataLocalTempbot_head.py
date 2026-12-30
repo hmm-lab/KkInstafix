@@ -53,8 +53,6 @@ TOKEN = os.environ.get("BOT_TOKEN")
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
 PORT = int(os.environ.get("PORT", 8443))
-IMAGE_FILE = "30364.jpg"
-GENIUS_VIDEO = "genius.mp4"
 # Set DATA_DIR to a Railway persistent volume mount (e.g. /data) so settings,
 # stats and undo records survive redeploys. Defaults to the working directory.
 DB_FILE = os.path.join(os.environ.get("DATA_DIR", "."), "bot_data.sqlite3")
@@ -493,7 +491,6 @@ SAMPLE_URLS = {
 
 ABOUT_TEXT = (
     "💖 *About this bot*\n\n"
-    "My name is Mehrab and I love you Motki 🥰\n\n"
     "This bot fixes social media links so they embed properly in Telegram. "
     "It can also reduce repeated link, text, sticker, and GIF spam in groups.\n\n"
     "This bot relies on community-maintained alternative frontends (fixers) "
@@ -501,7 +498,7 @@ ABOUT_TEXT = (
     "and maintainers of services like kkclip, vxtwitter, tntok, vxreddit, "
     "redlib, libredd, and many others who make these privacy-friendly "
     "frontends available.\n\n"
-    "_Made with love by Mehrab_ 💖"
+    "_Original project by Mehrab_ 💖"
 )
 
 WELCOME_TEXT = (
@@ -1273,7 +1270,7 @@ def _is_restricted_sync(url: str) -> bool:
         # Telegram sees; embed providers whitelist this UA.
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "TelegramBot (like TwitterBot)"},
+            headers={"User-Agent": "KkInstafix/3.0 (+https://github.com/hmm-lab/KkInstafix)"},
         )
         with urllib.request.urlopen(req, timeout=6) as resp:
             # Read more content to catch restriction messages that might appear later
@@ -1752,65 +1749,8 @@ async def safe_send_text(context, chat_id, text, preview=None, reply_to=None, pa
         return None
 
 
-async def send_photo(context, chat_id):
-    cached = _file_id_cache.get(IMAGE_FILE)
-    if cached:
-        await context.bot.send_photo(chat_id=chat_id, photo=cached)
-        return
-    if not os.path.exists(IMAGE_FILE):
-        await context.bot.send_message(chat_id=chat_id, text="Image not found.")
-        return
-    with open(IMAGE_FILE, "rb") as img:
-        sent = await context.bot.send_photo(chat_id=chat_id, photo=img)
-    if sent.photo:
-        _file_id_cache[IMAGE_FILE] = sent.photo[-1].file_id
-
-
-async def send_genius_video(context, chat_id):
-    cached = _file_id_cache.get(GENIUS_VIDEO)
-    if cached:
-        await context.bot.send_video(chat_id=chat_id, video=cached)
-        return
-    if not os.path.exists(GENIUS_VIDEO):
-        await context.bot.send_message(chat_id=chat_id, text="Video not found.")
-        return
-    with open(GENIUS_VIDEO, "rb") as vid:
-        sent = await context.bot.send_video(chat_id=chat_id, video=vid)
-    if sent.video:
-        _file_id_cache[GENIUS_VIDEO] = sent.video.file_id
-
-
-async def send_about(context, msg):
-    if os.path.exists(IMAGE_FILE):
-        cached = _file_id_cache.get(IMAGE_FILE + ":about")
-        photo_src = cached if cached else open(IMAGE_FILE, "rb")
-        try:
-            sent = await context.bot.send_photo(
-                chat_id=msg.chat_id,
-                photo=photo_src,
-                caption=ABOUT_TEXT,
-                parse_mode="Markdown",
-            )
-            if not cached and sent.photo:
-                _file_id_cache[IMAGE_FILE + ":about"] = sent.photo[-1].file_id
-        finally:
-            if not cached:
-                photo_src.close()
-    else:
-        await msg.reply_text(ABOUT_TEXT, parse_mode="Markdown")
-
-# ── Command handlers ───────────────────────────────────────────────────────────
-
-async def _cmd_photo(msg, parts, context, chat_id):
-    await send_photo(context, chat_id)
-
-
-async def _cmd_genius(msg, parts, context, chat_id):
-    await send_genius_video(context, chat_id)
-
-
 async def _cmd_about(msg, parts, context, chat_id):
-    await send_about(context, msg)
+    await msg.reply_text(ABOUT_TEXT, parse_mode="Markdown")
 
 
 async def _cmd_providers(msg, parts, context, chat_id):
@@ -1830,7 +1770,7 @@ async def _cmd_help(msg, parts, context, chat_id):
         "/optout · /optin — stop / resume having your own links rewritten here\n"
         "/about — credits\n"
         "/version — show the bot version\n"
-        "/mehrab · /genius — custom image / video\n\n"
+
         "<b>💬 Inline</b>\n"
         "<code>@KkInstaFixBot &lt;link&gt;</code> — fix a link in any chat without adding the bot\n\n"
         "<b>🔁 Per-message</b>\n"
@@ -2040,7 +1980,7 @@ async def _cmd_start(msg, parts, context, chat_id):
         )
     else:
         text = (
-            "👋 <b>Welcome to Mehrab's link fixer bot.</b>\n\n"
+            "👋 <b>Welcome to KkInstafix.</b>\n\n"
             "Send me a link from Instagram, Twitter/X, TikTok, Reddit, "
             "Facebook, Threads, Bluesky, Pixiv, Tumblr, Bilibili, Snapchat, "
             "Spotify, Twitch, iFunny, FurAffinity, DeviantArt, or Dribbble and I'll "
@@ -2440,9 +2380,6 @@ async def _cmd_resetstats(msg, parts: list[str], context: ContextTypes.DEFAULT_T
 PUBLIC_CMDS = {
     "/start": _cmd_start,
     "/testcb": _cmd_testcb,
-    "/mehrab": _cmd_photo,
-    "/mo": _cmd_photo,
-    "/genius": _cmd_genius,
     "/about": _cmd_about,
     "/credits": _cmd_about,
     "/me": _cmd_about,

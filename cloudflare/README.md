@@ -1,19 +1,29 @@
 # KkInstafix on Cloudflare
 
-The Telegram bot runs as a small JavaScript module Worker with D1 persistence.
-The existing Python implementation is retained for rollback. The Worker uses
-Workers Free, D1 and a dedicated R2 Standard bucket with application caps.
+## Version 3.0.0
 
-## Current deployment
+The production entry point is `src/worker.js`. It accepts explicit commands and rejects ordinary posts before database admission. The only preview request is a Telegram text reply with a supported HTTPS link. The Worker does not fetch the destination or inspect whether a post is public. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
-- Release: 2.5.12
-- Worker: `kkinstafix`
-- Base URL: https://kkinstafix.legend-mysterio.workers.dev
-- Webhook: `/webhook`
-- Public liveness and build: `GET /health`. Authenticated readiness: `POST /admin/status`.
-- D1: `kkinstafix` (`645ac61c-40da-4846-b1ba-d9461abb579e`), Western Europe
-- Compatibility date: `2026-11-15`
-- Hourly cleanup and provider checks: `17 * * * *` UTC
+## Configuration
+
+- Use the existing Worker, webhook and D1 database. Keep `CONFIG_KEY`, `WEBHOOK_SECRET` and the encrypted bot token. Keep the existing webhook URL and set `RELEASE_BUILD` to the full commit SHA.
+- Set secret `ALLOWED_CHAT_IDS` to one or two comma-separated negative group IDs with no spaces. Missing, invalid or duplicate values disable group access. Keep the values out of Git, logs and public configuration. No command adds a group.
+- Keep production and staging separate. For managed releases configure `ADMIN_HASH` and `RELEASE_CHAT_ID`, and use the approved staging test group for the staging release chat. Never set `RELEASE_DRILL` manually in production.
+- Give the bot permission to send text and link previews. Remove admin privileges, enable group privacy, disable inline mode and register the Worker's `/privacy` URL with BotFather. Check the command menu for retired actions. Telegram may require adding the bot back after a privacy change.
+- New activations subscribe only to messages. Existing webhooks may still receive older update types. The Worker discards those updates. Do not reset the bot token or drop pending updates to upgrade.
+- Leave R2 unbound. Keep lifecycle expiry and private access on the legacy bucket until objects expire. Bucket names in deployment files are retained for environment separation checks.
+- Run the existing hourly cron at `17 * * * *` UTC. It deletes expired records in batches of up to 250 per table. Delivery IDs and legacy posts and counts have a 24-hour target. Daily usage counters have a seven-day target. Cleanup can lag if the free budget is exhausted. No provider checks run.
+
+## Release and verification
+
+Run `npm ci --prefix cloudflare`, `npm run build --prefix cloudflare`, `npm test --prefix cloudflare`, the Python tests, `python tools/check_release.py --base origin/main` and `python tools/release_cloudflare.py --dry-run`. Only deploy the tested `dist/worker.js`. The legacy fixture exists for offline regression tests and has no production switch.
+
+The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Compare the cleaned URL with the original and confirm that the original remains untouched. Check that unauthorised groups and ordinary messages get no reply. Public `GET /health` must report the release SHA, `manual-official-links`, the approved group count, zero provider options and disabled saved media. Check `GET /privacy` and the retired routes after promotion.
+
+Record the current deployment and version before promotion. Roll back to a known restricted version using Cloudflare Workers deployments and recheck health and privacy. If none exists, pause delivery or deploy a restricted maintenance response while fixing the issue. A live rollback to 2.x or Python would restore automatic processing or media access.
+
+<details>
+<summary>Historical 2.x runbook. Obsolete permissions, release drills and storage settings appear below.</summary>
 
 ## Activation
 
@@ -830,3 +840,5 @@ with the final deployed behaviour. For provider changes, also update
 [PROVIDER_REVIEW.md](PROVIDER_REVIEW.md) and the corresponding audit evidence;
 distinguish metadata checks from verified Telegram playback. Documentation-only
 changes do not require a Worker version bump or deployment.
+
+</details>

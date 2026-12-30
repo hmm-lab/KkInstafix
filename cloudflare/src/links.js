@@ -198,7 +198,7 @@ export async function expand(raw, net=fetch, cache=null) {
     if (!(SHORT_LINK_DOMAINS.includes(host) || platformFor(u))) return current;
     try {
       const timeout=i===0&&social==='tiktok'?6000:2000;
-      const r = await net(current,{redirect:'manual',headers:{'User-Agent':'TelegramBot (like TwitterBot)'},signal:AbortSignal.timeout(timeout)});
+      const r = await net(current,{redirect:'manual',headers:{'User-Agent':'KkInstafix/3.0 (+https://github.com/hmm-lab/KkInstafix)'},signal:AbortSignal.timeout(timeout)});
       await r.body?.cancel();
       if (r.status<300 || r.status>=400 || !r.headers.get('location')) {
         if(social)return raw;
