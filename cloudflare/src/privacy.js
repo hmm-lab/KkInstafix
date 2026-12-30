@@ -6,14 +6,14 @@ import {TelegramError} from './telegram.js';
 const HELP='Paste a public link and I’ll reply with the cleaned link. After Telegram confirms the reply, I remove the original if it contains only supported links. Messages with other text or media stay. Telegram decides whether to show a preview. Share only links you have permission to share.\n\nThird-party previews are on by default. /embeds explains the services, /embeds off uses native previews. /clean always uses the original site and keeps your post.\n/optout stops automatic replies and external previews here. /optin resumes automatic replies with native previews.\n/privacy · /report · /deleteme';
 const REPORT='For a copyright, privacy or removal request, message a group admin privately. Give the message date and a reference to the post. Do not send sensitive material here. This command gives instructions and does not file a report.';
 const PRIVATE='Link cleaning is available only in the approved groups. Send /embeds, /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
-const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. The bot cannot check whether a post is public.';
+const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. For Instagram share links, the bot may send the cleaned share code to Instagram in a header-only request to obtain the post ID. It does not follow the redirect or download the post. The bot cannot check whether a post is public.';
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
   ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It never downloads, hosts or uploads media.'],
-  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
+  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted Instagram share-link resolution fails or Telegram rejects the rich preview request, the original is kept. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
   ['Your choice','Send /optout in a group to stop automatic replies to your posts there and turn external previews off. Send /optin to resume with native previews. These choices do not change the settings of other members or groups. You can still use /clean for an individual reply with a native preview.'],
   ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
-  ['Where links go','The bot cleans URLs locally and replies in the same group. Telegram may contact the original website to create a preview. External previews are on by default for supported posts in approved groups. Use /embeds off before posting if you prefer the original site. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
+  ['Where links go','The bot cleans URLs locally and replies in the same group. For the first Instagram share link in an automatic reply with external previews enabled, it may read one redirect header from Instagram without following it. Telegram may contact the original website to create a preview. External previews are on by default for supported posts in approved groups. Use /embeds off before posting if you prefer the original site. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
   ['External previews',EMBEDS_INFO],
   ['How to control previews','Send /embeds off in an approved group to use native previews for future automatic replies to your posts there. Send /embeds on to re-enable external previews. Only the first link is eligible. The preview services are fxinstagram.com, r.embeds.now, tt.embeds.now and fxtwitter.com. The preview URL excludes Telegram names, user and group IDs, captions and tracking codes. Opening a preview may connect you to the service. Changes do not erase existing previews or provider caches.'],
   ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and group ID until you opt back in or delete the preference. An explicit preview preference stores those IDs and either an off marker or the time you enabled previews until you change or delete your preferences. The default does not store a preference. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
@@ -48,6 +48,40 @@ export function telegramOnly(url,init) {
   return fetch(u.href,{...init,redirect:'manual'});
 }
 
+// Only the exact cleaned Instagram share path can leave the Worker.
+// No authorization, cookies, referrer, query, body, redirects or other hosts.
+function instagramShare(link) {
+  let u;
+  try {u=new URL(link);}catch{return null;}
+  if(u.protocol!=='https:'||!['instagram.com','www.instagram.com'].includes(u.hostname)||
+      u.username||u.password||u.port||u.search||u.hash||!instagramSharePath.test(u.pathname))return null;
+  return 'https://www.instagram.com'+u.pathname;
+}
+
+export function privacyNetwork(url,init) {
+  if(init?.method!=='HEAD')return telegramOnly(url,init);
+  const share=instagramShare(url);
+  if(!share)throw new Error('Unsupported request');
+  return fetch(share,{method:'HEAD',redirect:'manual',signal:init.signal,
+    headers:{'User-Agent':'Mozilla/5.0','Accept':'text/html','Cache-Control':'no-cache'}});
+}
+
+export async function resolveInstagramShare(link,net) {
+  const share=instagramShare(link);
+  if(!share)return null;
+  try {
+    const res=await net(share,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(5000)});
+    if(![301,302,303,307,308].includes(res.status))return null;
+    const location=res.headers.get('Location');
+    if(!location||location.length>4096)return null;
+    const target=new URL(location,share);
+    if(target.protocol!=='https:'||!['instagram.com','www.instagram.com'].includes(target.hostname)||
+      target.username||target.password||target.port||instagramSharePath.test(target.pathname))return null;
+    const cleaned=officialLink(target.href);
+    return cleaned?richPreview(cleaned):null;
+  } catch {return null;}
+}
+
 const allowed=new Set(['start','help','about','privacy','report','deleteme','clean','version','status','optout','optin','embeds']);
 export function parseCommand(msg,env,username) {
   const body=msg?.text??msg?.caption;
@@ -71,9 +105,11 @@ export function parseCommand(msg,env,username) {
   return {name,direct,args:match[3]?.trim()??''};
 }
 
-// Only defined post routes can generate a preview. Never resolve a redirect,
-// pass a provider URL through, or forward arbitrary query strings to Telegram.
+// Only defined post routes can generate a preview. Instagram share codes
+// can be checked with one HEAD request; no redirect is followed.
+const instagramSharePath=/^\/share\/(?:(?:p|reel|reels)\/)?[A-Za-z0-9_-]{5,32}\/?$/;
 const routes=[
+  [['instagram.com'],instagramSharePath,[]],
   [['instagram.com'],/^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/[\w-]+\/?$/,['img_index']],
   [['reddit.com','old.reddit.com','new.reddit.com'],/^\/(?:(?:r\/\w+\/)?comments|gallery)\/[a-z\d]+(?:\/[\w%-]+){0,2}\/?$/i,[]],
   [['reddit.com'],/^\/r\/\w+\/s\/[a-zA-Z0-9]{5,24}\/?$/,[]],
@@ -105,6 +141,7 @@ export function officialLink(raw) {
   try {u=new URL(/^https?:\/\//i.test(raw)?raw:'https://'+raw);}catch{return null;}
   if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.port||/[%]/.test(u.hostname))return null;
   const domain=u.hostname.replace(/^www\./,'');
+  if(domain==='instagram.com'&&/^\/share\//i.test(u.pathname)&&!instagramSharePath.test(u.pathname))return null;
   const route=routes.find(([hosts,path])=>hosts.includes(domain)&&path.test(u.pathname));
   if(!route||/%(?:2f|5c|25|3f|23)/i.test(u.pathname))return null;
   const query=new URLSearchParams();
@@ -249,8 +286,11 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
       text='Removed your legacy records, opt-outs and external preview choices. Automatic replies resume with the current default (external previews for supported posts). Send /optout in a group to pause automatic replies again. Telegram messages, backups and other people’s copies are separate. Use /report for help.';
     }
   } else if(name==='version'||name==='status')text='KkInstafix '+VERSION+' · Automatic link cleaning in approved groups. Media downloads are off. Use /embeds to manage external previews (on by default) and /optout or /optin for replies.';
+  const share=name==='automatic'&&instagramShare(preview);
   const candidate=name==='automatic'?richPreview(preview):null;
-  const rich=candidate&&await store.embedsEnabled(chat,msg.from.id,msg.date)?candidate:null;
+  const enabled=(candidate||share)&&await store.embedsEnabled(chat,msg.from.id,msg.date);
+  const rich=enabled?(candidate??await resolveInstagramShare(preview,env.REQUEST_FETCH)):null;
+  let preserveSource=!!(share&&enabled&&!rich);
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
   const send=url=>tg.send(chat,text,{message_thread_id:msg.message_thread_id,
     reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false},
@@ -262,9 +302,10 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
     // or an accepted card with missing media must never create a second post.
     if(!rich||!(error instanceof TelegramError)||error.code!==400||!/web.?page|link.?preview|wrong (?:http )?url|invalid url/i.test(error.message))throw error;
     sent=await send(preview);
+    if(share)preserveSource=true;
   }
   ctx.sent=true;
-  if(name==='automatic'&&confirmedReplacement(msg,command.links,sent,ctx.botId)) {
+  if(name==='automatic'&&!preserveSource&&confirmedReplacement(msg,command.links,sent,ctx.botId)) {
     // The durable 'sending' claim prevents replay even if Telegram times out
     // during cleanup. Never retry a delete or resend the replacement.
     try {

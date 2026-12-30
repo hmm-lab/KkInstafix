@@ -2,7 +2,7 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.4.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
+KkInstafix **3.4.1** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
 
 ## How to use it
 
@@ -15,7 +15,7 @@ The reply contains links to the original sites. The bot removes tracking paramet
 - Use public links you have permission to share. The bot does not check the visibility or ownership of a post.
 - Send `/optout` in the group to stop automatic replies to your posts there and turn external previews off. Send `/optin` to resume with native previews. Your preference does not affect anyone else or change what you see from others.
 - You can still send `/clean` followed by a public link or reply to your own plain link with `/clean`. This works even after opting out. If necessary, address the command to the bot with `/clean@YourBotName`.
-- Full post links work best. The bot recognises selected official TikTok and Reddit share links without opening them. It never follows redirects.
+- Full post links work best. When using third-party previews, the bot checks one Instagram share URL redirect header to identify the post. It never follows redirects or downloads media. TikTok and Reddit share links are recognised without opening them.
 - Use `/privacy` for the [privacy notice](https://kkinstafix.legend-mysterio.workers.dev/privacy). For copyright or deletion requests, use `/report` for instructions and message a group admin privately.
 - To clear your opt-outs, external preview choices and previous personal records, send `/deleteme` to the bot privately and confirm there. Automatic replies will resume with the current default (external previews for supported posts). Telegram history and copies held by others are separate.
 
@@ -25,7 +25,7 @@ Telegram uses third-party previews by default for supported public links. Send `
 
 | First link in the reply | Default preview service |
 | --- | --- |
-| Instagram post or Reel | FxInstagram |
+| Instagram post, Reel or resolvable share link | FxInstagram |
 | Reddit post or gallery with a post ID | Embeds.now |
 | TikTok video with a post ID | Embeds.now |
 | X or Twitter post | FxTwitter |
@@ -33,7 +33,7 @@ Telegram uses third-party previews by default for supported public links. Send `
 
 Group admins should notify members of the default and how to disable it before sharing further posts. Telegram can request a card using a URL containing the public post ID and optional media position. Providers may log requests or cache content. The bot omits Telegram identities, surrounding text, author handles, titles and trackers from the preview URL. Share only public posts you are entitled to share. The bot cannot verify visibility or guarantee playback.
 
-The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
+If Instagram cannot resolve a share code or Telegram rejects the rich preview request, the bot keeps the original and sends a native preview request. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
 See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 

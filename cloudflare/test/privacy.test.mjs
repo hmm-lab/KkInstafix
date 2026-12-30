@@ -3,20 +3,30 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
-import {approvedChats,officialLink,telegramOnly} from '../src/privacy.js';
+import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare} from '../src/privacy.js';
 import {richPreview} from '../src/embeds.js';
 import {VERSION} from '../src/version.js';
 
 const origin='https://bot.example',secret='webhook-secret-test',calls=[];
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const bundle=new URL('../dist/worker.js',import.meta.url);
-let nextError,replyReceipt,deleteFailure;
+let nextError,replyReceipt,deleteFailure,shareResponse;
 const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundle.pathname,
   d1Databases:{DB:'privacy-test'},r2Buckets:{MEDIA_BUCKET:'must-stay-unused'},compatibilityDate:'2026-08-06',
   bindings:{ALLOWED_CHAT_IDS:'-101,-102',CONFIG_KEY:'ab'.repeat(32),SETUP_HASH:digest('setup'),RELEASE_BUILD:'b'.repeat(40),
     ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-101',RELEASE_DRILL:'a'.repeat(32),WEBHOOK_SECRET:secret,WEBHOOK_URL:origin+'/webhook'},
   outboundService:async request=>{
     const url=new URL(request.url),method=url.pathname.split('/').at(-1);
+    if(request.method==='HEAD') {
+      calls.push({host:url.hostname,method:'HEAD',url:url.href});
+      assert.equal(url.hostname,'www.instagram.com');
+      assert.equal(url.search,'');
+      assert.equal(url.hash,'');
+      assert.equal(request.headers.get('authorization'),null);
+      assert.equal(request.headers.get('cookie'),null);
+      assert.equal(request.headers.get('referer'),null);
+      return shareResponse?shareResponse(request):new Response(null,{status:403});
+    }
     calls.push({host:url.hostname,method,data:await request.json()});
     if(method==='sendMessage'&&nextError) {
       const error=nextError;
@@ -261,7 +271,7 @@ test('the first eligible destination uses just a post ID and optional media posi
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
     assert.equal(calls.length,1);
   }
-  for(const raw of ['https://youtu.be/Q1rA02?t=11','https://vm.tiktok.com/ZExample1/','https://instagram.com/share/reel/ShareCode1/',
+  for(const raw of ['https://youtu.be/Q1rA02?t=11','https://vm.tiktok.com/ZExample1/',
     'https://www.reddit.com/r/videos/s/Test12345','https://open.spotify.com/track/AbCd1']) {
     const r=await update(msg(raw+' '+next,-102));
     assert.equal(r.link_preview_options.url,raw);
@@ -335,7 +345,7 @@ async function deliver(source,{change,sendError,deleteError}={}) {
   try {
     const res=await hook(body);
     assert.equal(res.status,200);
-    assert.ok(calls.every(c=>c.host==='api.telegram.org'));
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'||(c.host==='www.instagram.com'&&c.method==='HEAD')));
     const state=await db.prepare('SELECT state FROM deliveries WHERE update_id=?').bind(seq).first();
     return {body,methods:calls.map(c=>c.method),state:state?.state};
   } finally {replyReceipt=undefined;nextError=undefined;deleteFailure=undefined;}
@@ -429,6 +439,79 @@ test('rich and native fallback replies delete only after Telegram confirms a ful
   await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
 });
 
+test('Instagram share codes are resolved with one header-only request and the official share destination remains in the reply',async()=>{
+  const canonical='https://www.instagram.com/reel/ReelSample9/?igsh=discard&avpt=discard';
+  shareResponse=()=>new Response(null,{status:302,headers:{Location:canonical}});
+  try {
+    for(const [chat,path] of [[-101,'/share/CodeAa-01'],[-102,'/share/reel/CodeBb_02/'],[-101,'/share/p/CodeCc-03/']]) {
+      const source=msg('https://www.instagram.com'+path+'?igsh=tracking',chat);
+      const {methods,state,body}=await deliver(source);
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(calls[0].url,'https://www.instagram.com'+path);
+      assert.equal(calls[1].data.text,'https://www.instagram.com'+path);
+      assert.equal(calls[1].data.link_preview_options.url,'https://fxinstagram.com/reel/ReelSample9/');
+      assert.equal(state,'link_removed');
+      assert.equal((await (await hook(body)).json()).duplicate,true);
+      assert.equal(calls.length,3);
+    }
+    const direct='https://x.com/name/status/123';
+    const share='https://instagram.com/share/CodeDd-04';
+    assert.deepEqual((await deliver(msg(direct+' '+share))).methods,['sendMessage','deleteMessage']);
+    assert.equal(calls[0].data.link_preview_options.url,'https://fxtwitter.com/i/status/123');
+    assert.deepEqual((await deliver(msg(share+' '+direct))).methods,['HEAD','sendMessage','deleteMessage']);
+    assert.equal(calls[1].data.text,share+'\n'+direct);
+  } finally {shareResponse=undefined;}
+});
+
+test('unresolved, denied or unsafe Instagram share redirects fall back without deleting the original',async()=>{
+  const raw='https://instagram.com/share/CodeAa-01';
+  const candidates=[
+    [302,'https://evil.example/reel/ReelSample9/'],
+    [302,'https://www.instagram.com.evil.example/reel/ReelSample9/'],
+    [302,'http://instagram.com/reel/ReelSample9/'],
+    [302,'https://user:password@instagram.com/reel/ReelSample9/'],
+    [302,'https://instagram.com/accounts/login/?next=/reel/ReelSample9/'],
+    [302,'/share/reel/OtherCode0'],
+    [302,'https://instagram.com/reel/ReelSample9/?access_token=private'],
+    [200,'https://instagram.com/reel/ReelSample9/'],
+    [429,null],[403,null],[302,null]
+  ];
+  try {
+    for(const [status,location] of candidates) {
+      shareResponse=()=>new Response(null,{status,headers:location?{Location:location}:{}});
+      const {methods,state}=await deliver(msg(raw));
+      assert.deepEqual(methods,['HEAD','sendMessage']);
+      assert.equal(calls[1].data.text,raw);
+      assert.equal(calls[1].data.link_preview_options.url,raw);
+      assert.equal(state,'done');
+    }
+    assert.equal(await resolveInstagramShare(raw,()=>{throw Error('timeout');}),null);
+    shareResponse=()=>new Response(null,{status:302,headers:{Location:'/reel/ReelSample9/'}});
+    assert.deepEqual((await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'})).methods,['HEAD','sendMessage','sendMessage']);
+    assert.equal(calls[2].data.link_preview_options.url,raw);
+  } finally {shareResponse=undefined;}
+});
+
+test('manual cleaning, opt-outs, protected sources and arbitrary destinations never initiate Instagram header checks',async()=>{
+  const link='https://www.instagram.com/share/CodeAa-01';
+  assert.equal((await update(msg('/clean '+link))).link_preview_options.url,link);
+  await update(msg('/embeds off'));
+  assert.equal((await update(msg(link))).link_preview_options.url,link);
+  await update(msg('/optout'));
+  assert.equal(await update(msg(link)),undefined);
+  await update(msg('/optin'));
+  assert.equal((await update(msg(link))).link_preview_options.url,link);
+  await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+  for(const message of [msg(link,-999),msg(link,45),msg(link,-101,{has_protected_content:true}),
+    msg(link,-101,{link_preview_options:{is_disabled:true}}),msg(link+'?access_token=private'),
+    msg('https://instagram.com/share/reel/Bad'),msg('https://instagram.com/share/CodeAa-01/extra'),
+    msg('https://instagram.com.evil.example/share/CodeAa-01')])assert.equal(await update(message),undefined);
+  for(const url of ['https://instagram.com/reel/ReelSample9/','https://evil.example/share/CodeAa-01',
+    'https://www.instagram.com/share/CodeAa-01?igsh=private','https://user@instagram.com/share/CodeAa-01',
+    'https://instagram.com/share/../../../reel/ReelSample9/'])assert.throws(()=>privacyNetwork(url,{method:'HEAD'}),/Unsupported/);
+  assert.throws(()=>privacyNetwork(link,{method:'GET'}),/Unsupported/);
+});
+
 test('manual replies accept own plain posts and never echo private, hidden or unsupported input',async()=>{
   const link='https://reddit.com/r/videos/comments/abc123/view/?share_id=tracking';
   const reply=extra=>update(msg('/clean',-101,{reply_to_message:msg(link,-101,extra)}));
@@ -466,6 +549,7 @@ test('privacy and reporting work privately without forwarding a report or exposi
   assert.match(html,/\/embeds on/);
   assert.match(html,/\/embeds off/);
   assert.match(html,/External previews are on by default/);
+  assert.match(html,/header-only request/);
   assert.match(html,/fxinstagram.com.*r.embeds.now.*tt.embeds.now.*fxtwitter.com/);
   assert.match(html,/24 hours/);
   assert.doesNotMatch(html,/<script|<iframe|-101|-102|webhook-secret-test/i);

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-30
+
+### Fixed
+
+- Recognise Instagram short share links and resolve the first eligible one using one bounded, header-only request to Instagram, without following redirects or downloading media.
+- Construct FxInstagram preview URLs from the returned canonical post ID while retaining official cleaned share links. Keep the original when share resolution or rich preview submission fails.
+- Retain native cleaning, sender preferences and free-tier budgets. Document the header-only check in the privacy notice.
+
 ## [3.4.0] - 2026-12-30
 
 ### Changed
