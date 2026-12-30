@@ -8,7 +8,7 @@ import {Store} from './store.js';
 import {TelegramClient,TelegramError} from './telegram.js';
 import {readBounded,matchesSecret,hash,seal,unseal} from './security.js';
 import {SETUP_HTML} from './setup.js';
-import {approvedChats,parseCommand,handleCommand,privacyPage,telegramOnly} from './privacy.js';
+import {approvedChats,parseCommand,handleCommand,privacyPage,telegramOnly,privacyNetwork} from './privacy.js';
 
 const headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
   'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
@@ -257,7 +257,7 @@ export function createWorker(archive) {
           return json({ok:true});
         }
         return await worker.fetch(request, {
-          ...env, DB: db, INVOCATION_BUDGET: budget, REQUEST_FETCH: budget.network(archive?fetch:telegramOnly),
+          ...env, DB: db, INVOCATION_BUDGET: budget, REQUEST_FETCH: budget.network(archive?fetch:privacyNetwork),
         }, inspectedUpdate,automatic);
       }
       catch(error){if(error instanceof BudgetError)return json({error:'Free-tier request budget reached. Original messages are preserved.'},503,{'Retry-After':'60'});throw error;}
