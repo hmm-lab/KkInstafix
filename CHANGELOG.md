@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.12] - 2026-12-30
+
+### Fixed
+
+- Try Embeds.now when vxReddit and RedditEZ fail to deliver a confirmed video. Check the post ID and MP4 address before saving.
+- Give Embeds.now an earlier turn on **Retry video** when there is room for both backups. Keep the 22-second download limit and the chat's provider fallback setting.
+
 ## [2.5.11] - 2026-12-30
 
 ### Fixed

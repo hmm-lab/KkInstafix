@@ -7,7 +7,7 @@ const MAX_IMAGE_BYTES=12*1024*1024;
 // Leave headroom under Telegram's 50 MB multipart upload limit.
 const MAX_VIDEO_BYTES=40*1024*1024;
 const DOWNLOAD_TIMEOUT_MS=26000;
-const INSTAGRAM_BACKUP_START_MS=10000;
+const BACKUP_START_MS=10000;
 const DELIVERY_RESERVE=12;
 const REDDIT_DOWNLOAD_TIMEOUT_MS=22000;
 const REDDIT_FIRST_SOURCE_TIMEOUT_MS=9000;
@@ -22,7 +22,7 @@ const RETENTION=86400;
 const LEGACY_RETENTION=7*86400;
 const KEY_PREFIX='daily/';
 const MEDIA_TYPES=new Set(['image/jpeg','image/png','image/webp','video/mp4']);
-const sources={instagram:['mbed','embeds','fx'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx','ez'],tiktok:['tnk','kk']};
+const sources={instagram:['mbed','embeds','fx'],facebook:['cot','embeds'],twitter:['fx'],reddit:['vx','ez','embeds'],tiktok:['tnk','kk']};
 const mediaPaths={
   'mbedfx.app':/^\/_media\//,
   'facecot.com':/^\/media\//,
@@ -493,6 +493,16 @@ async function download(item,platform,provider,net,signal,slots,evidence,hasRoom
   // transfer so another provider or a manual retry cannot substitute a poster.
   if(video)evidence.video=true;
   const context=mediaContext(values);
+  if(platform==='reddit'&&provider==='embeds') {
+    // Both the canonical post and the exact MP4 path must identify the
+    // requested post. Never follow a redirect or save the card's poster.
+    const id=values['og:url']?.match(/^https:\/\/www\.reddit\.com\/r\/\w+\/comments\/([a-z0-9]+)\/(?:[\w%-]+\/)?$/)?.[1];
+    const clip='https://embeds.now/media/mx/reddit-'+id+'-0.mp4';
+    if(!id||'reddit:'+id!==item.id||video!==clip||values['og:video:type']!=='video/mp4'||
+        (values['og:video']&&values['og:video']!==clip)||!hasRoom(1))return {status:'source'};
+    const file=await checkedFile(await get(clip),true,signal);
+    return file.response?{files:[file],context}:file;
+  }
   if(platform==='instagram'&&provider==='fx') {
     // Only this provider may supply its own exact, unmodified MP4 for this post.
     // Never follow a redirect or make the host available to other sources.
@@ -530,10 +540,12 @@ async function download(item,platform,provider,net,signal,slots,evidence,hasRoom
   return file.response?{files:[file],context}:file;
 }
 
-async function acquire(item,platform,net,slots,fallback,evidence,budget,fxAvailable) {
+async function acquire(item,platform,net,slots,fallback,evidence,budget,backupAvailable) {
   const {source,position}=item;
   const started=Date.now();
-  const deadline=AbortSignal.timeout(platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS);
+  const timeout=platform==='reddit'?REDDIT_DOWNLOAD_TIMEOUT_MS:DOWNLOAD_TIMEOUT_MS;
+  const deadline=AbortSignal.timeout(timeout);
+  const redditRetry=platform==='reddit'&&evidence.video;
   const hasRoom=count=>!budget||budget.limits.fetches-budget.fetches>=DELIVERY_RESERVE+count;
   if(position&&!hasRoom(3))return {status:'source'};
   let providers=position?['mbed']:fallback?sources[platform]:sources[platform].slice(0,1);
@@ -541,15 +553,16 @@ async function acquire(item,platform,net,slots,fallback,evidence,budget,fxAvaila
   for(let index=0;index<providers.length;index++) {
     const first=index===0&&providers.length>1;
     let startupMs=first?(platform==='reddit'?REDDIT_FIRST_SOURCE_TIMEOUT_MS:14000):0;
-    if(platform==='instagram'&&index>0) {
+    if((platform==='instagram'||platform==='reddit')&&index>0) {
+      const backup=platform==='reddit'?'embeds':'fx';
       const video=status!=='size'&&(evidence.video||expectsVideo(platform,source));
-      // Prefer two direct requests when there is room for both backups.
-      // A /p/ share can also gain video evidence from Embeds.now itself.
-      if(index===1&&video&&hasRoom(5)&&await fxAvailable()) {
-        providers=['mbed','fx','embeds'];
-        const remaining=DOWNLOAD_TIMEOUT_MS-(Date.now()-started);
-        startupMs=Math.min(INSTAGRAM_BACKUP_START_MS,Math.max(1,Math.floor(remaining/2)));
-      } else if(providers[index]==='fx'&&(!video||!hasRoom(2)||!await fxAvailable()))break;
+      // Keep RedditEZ second on new posts. On a video retry, give the
+      // direct file a chance first and leave at least half the time for EZ.
+      if(index===1&&video&&(platform==='instagram'||redditRetry)&&hasRoom(5)&&await backupAvailable(backup)) {
+        providers=[providers[0],backup,providers[1]];
+        const remaining=timeout-(Date.now()-started);
+        startupMs=Math.min(BACKUP_START_MS,Math.max(1,Math.floor(remaining/2)));
+      } else if(providers[index]===backup&&(!video||!hasRoom(2)||!await backupAvailable(backup)))break;
       if(deadline.aborted)break;
     }
     const early=new AbortController();
@@ -688,15 +701,14 @@ export async function preferSavedMedia(link,ctx,store,net,{save=false,fallback=t
         await onDownload?.();
         const evidence={video:!!link.videoExpected};
         // Reuse the health snapshot on normal posts and load it at most once on retry.
-        let fxReady;
-        const fxAvailable=async()=>{
-          if(fxReady===undefined) {
-            try {fxReady=!quarantined((health??await store.health()).instagram?.fx);}
-            catch {fxReady=false;}
+        const backupAvailable=async provider=>{
+          if(health===undefined) {
+            try {health=await store.health();}
+            catch {health=null;}
           }
-          return fxReady;
+          return !!health&&!quarantined(health[link.platform]?.[provider]);
         };
-        const media=await acquire(item,link.platform,net,slots,fallback,evidence,ctx.budget,fxAvailable);
+        const media=await acquire(item,link.platform,net,slots,fallback,evidence,ctx.budget,backupAvailable);
         if(evidence.video)link.videoExpected=true;
         if(!media.files)return unavailable(media.status);
         const expires=now+RETENTION;

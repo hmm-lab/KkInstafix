@@ -528,3 +528,16 @@ media path and checks both the shortcode and the slot in the returned list.
 The photo requests followed one approved Instagram CDN redirect each.
 The MP4 came directly from mBedFX. The normal album path, preview
 catalogue and scheduled probes are unchanged.
+
+## Reddit video recovery, 30 December 2026
+
+Embeds.now returned matching video metadata for two public Reddit posts.
+One direct MP4 returned HTTP 502. The other returned 13,822,168 bytes with
+720 × 720 H.264 video and AAC audio. The short and subreddit links both
+identified the same post and file. A single-photo post had no video tags.
+
+With the vxReddit renderer and RedditEZ returning simulated 503 responses,
+the local Worker fetched the second clip through Embeds.now. The signed
+file matched the stored bytes. Telegram delivery was simulated. The mixed
+results support keeping vxReddit first and using the direct MP4 only for
+confirmed videos. The preview catalogue and scheduled checks are unchanged.

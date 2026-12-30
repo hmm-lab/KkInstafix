@@ -479,9 +479,10 @@ test('RedditEZ never substitutes a photo for a video or the first item for a gal
         return file(image,'image/jpeg');
       };
       const sent=await post('https://reddit.com/r/pics/comments/choice'+i+'/',-920-i);
-      assert.equal(downloads.length,kind==='disabled'?1:2,kind);
-      assert.ok(!methods.some(m=>m.method==='sendPhoto'||m.method==='sendVideo'),kind);
       const known=['primary','backup','player'].includes(kind);
+      assert.equal(downloads.length,kind==='disabled'?1:known?3:2,kind);
+      if(known)assert.equal(new URL(downloads[2]).hostname,'r.embeds.now');
+      assert.ok(!methods.some(m=>m.method==='sendPhoto'||m.method==='sendVideo'),kind);
       assert.equal(sent.text.includes('thumbnail'),known,kind);
       assert.equal(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'),known,kind);
     }
@@ -609,7 +610,8 @@ test('Reddit videos use the validated audio-and-video render and reject altered 
     const fallback=await post('https://www.reddit.com/r/videos/comments/def456/another_video/',-474);
     assert.equal(fallback.link_preview_options.url,'https://vxreddit.com/r/videos/comments/def456/another_video/');
     assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/def456/',render,relay,
-      'https://embedez.com/download?q=https://reddit.com/r/videos/comments/def456/']);
+      'https://embedez.com/download?q=https://reddit.com/r/videos/comments/def456/',
+      'https://r.embeds.now/r/videos/comments/def456/']);
   } finally {mediaResponse=undefined;}
 });
 
@@ -648,6 +650,157 @@ test('Reddit uses the second renderer when the first one cannot deliver the vide
       }
     } finally {mediaResponse=undefined;}
   }
+});
+
+const redditClip=id=>'https://embeds.now/media/mx/reddit-'+id+'-0.mp4';
+const redditPlayer=id=>new Response('<meta property="og:type" content="video.other">'+
+  '<meta property="og:image" content="https://i.redd.it/'+id+'.jpg">',{headers:{'Content-Type':'text/html'}});
+const redditEmbedsCard=(id,clip=redditClip(id),canonical='https://www.reddit.com/r/videos/comments/'+id+'/a_clip/')=>
+  new Response('<meta property="og:title" content="A walk along the river">'+
+    '<meta property="og:url" content="'+canonical+'"><meta property="og:type" content="video.other">'+
+    '<meta property="og:video:type" content="video/mp4"><meta property="og:video" content="'+clip+'">'+
+    '<meta property="og:video:secure_url" content="'+clip+'">',{headers:{'Content-Type':'text/html'}});
+
+test('Reddit Embeds.now recovers a confirmed video, preserves attribution and shares the cached short link',async()=>{
+  const source='https://www.reddit.com/r/videos/comments/backup1/';
+  await resetBurst();
+  downloads.length=0;
+  mediaResponse=u=>{
+    if(u.hostname==='vxreddit.com')return redditPlayer('backup1');
+    if(u.hostname==='r.embeds.now')return redditEmbedsCard('backup1');
+    if(u.href===redditClip('backup1'))return file(video,'video/mp4');
+    return new Response(null,{status:502});
+  };
+  try {
+    const sent=await post('Look '+source+'a_clip/?share_id=tracking',-8100);
+    assert.deepEqual(downloads,['https://vxreddit.com/r/videos/comments/backup1/',
+      'https://embedez.com/download?q=https://reddit.com/r/videos/comments/backup1/',
+      'https://r.embeds.now/r/videos/comments/backup1/',redditClip('backup1')]);
+    assert.equal(methods.filter(m=>m.method==='sendVideo').length,1);
+    assert.equal(sent.supports_streaming,true);
+    assert.match(sent.caption,/A walk along the river/);
+    assert.match(sent.caption,/Look/);
+    assert.match(sent.caption,/Alex/);
+    assert.doesNotMatch(sent.caption,/tracking|embeds\.now/);
+    const saved=await request(new URL(sent.video).pathname);
+    assert.deepEqual(new Uint8Array(await saved.arrayBuffer()),video);
+    downloads.length=0;
+    assert.equal((await post('https://redd.it/backup1',-8101)).video,sent.video);
+    assert.deepEqual(downloads,[]);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Reddit Embeds.now retry gets a chance before a failed RedditEZ renderer',async()=>{
+  const source='https://www.reddit.com/comments/retry99/';
+  await resetBurst();
+  let ready=false;
+  mediaResponse=u=>{
+    if(u.hostname==='vxreddit.com')return redditPlayer('retry99');
+    if(u.hostname==='r.embeds.now')return redditEmbedsCard('retry99');
+    if(ready&&u.href===redditClip('retry99'))return file(video,'video/mp4');
+    return new Response(null,{status:502});
+  };
+  try {
+    const sent=await post(source,-8102);
+    assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
+    const row=await db.prepare('SELECT bot_msg_id FROM post_controls WHERE chat_id=-8102').first();
+    downloads.length=0;
+    ready=true;
+    await callback(-8102,row.bot_msg_id,'a:media');
+    assert.deepEqual(downloads,['https://vxreddit.com/comments/retry99/','https://r.embeds.now/comments/retry99/',redditClip('retry99')]);
+    const edit=methods.find(m=>m.method==='editMessageMedia');
+    assert.equal(edit.body.message_id,row.bot_msg_id);
+    assert.equal(edit.body.media.type,'video');
+    assert.equal(methods.some(m=>m.method==='sendVideo'),false);
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Reddit Embeds.now rejects mismatched cards, altered MP4 addresses and unusable files',async()=>{
+  const variants=['canonical','post','host','slot','query','fragment','credentials','redirect','poster','html','partial','oversize'];
+  try {
+    for(const [i,kind] of variants.entries()){
+      await resetBurst();
+      downloads.length=0;
+      const id='failed'+i,clip=redditClip(id);
+      const supplied={post:redditClip('wrong'),host:clip.replace('now/','now.example/'),slot:clip.replace('-0.','-1.'),
+        query:clip+'?other=1',fragment:clip+'#1',credentials:clip.replace('//','//other@')}[kind]??clip;
+      mediaResponse=u=>{
+        if(u.hostname==='vxreddit.com')return redditPlayer(id);
+        if(u.hostname==='r.embeds.now')return redditEmbedsCard(id,supplied,
+          kind==='canonical'?'https://www.reddit.com/r/videos/comments/different/':undefined);
+        if(u.href===clip) {
+          if(kind==='redirect')return Response.redirect('https://example.org/clip.mp4',302);
+          if(kind==='poster')return file(image,'image/jpeg');
+          if(kind==='html')return file(new TextEncoder().encode('<html>error</html>'),'video/mp4');
+          if(kind==='partial')return file(video.slice(0,12),'video/mp4');
+          if(kind==='oversize')return file(video,'video/mp4',41*1024*1024);
+          return file(video,'video/mp4');
+        }
+        return new Response(null,{status:503});
+      };
+      const sent=await post('https://reddit.com/r/videos/comments/'+id+'/',-8110-i);
+      assert.deepEqual(downloads.slice(2),['https://r.embeds.now/r/videos/comments/'+id+'/',
+        ...(kind!=='canonical'&&supplied===clip?[clip]:[])],kind);
+      assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'),kind);
+      assert.ok(!methods.some(m=>m.method==='sendPhoto'||m.method==='sendVideo'),kind);
+      assert.equal(await (await mf.getR2Bucket('MEDIA_BUCKET')).head('daily/'+digest('reddit:'+id)),null,kind);
+    }
+  } finally {mediaResponse=undefined;await resetBurst();}
+});
+
+test('Reddit Embeds.now respects fallback, cooldown, evidence and remaining delivery requests',async()=>{
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const stamp=Math.floor(Date.now()/1000);
+  for(const [mode,remaining,expected] of [
+    ['new',14,['vx','ez']],['new',15,['vx','ez','embeds','file']],
+    ['unknown',18,['vx','ez']],['disabled',18,['vx']],['cooldown',18,['vx','ez']],
+    ['unavailable',18,['vx','ez']],['retry',16,['vx','ez','embeds','file']],['retry',17,['vx','embeds','file','ez']],
+  ]) {
+    const seen=[],budget=new InvocationBudget();
+    budget.fetches=budget.limits.fetches-remaining-1;
+    const net=budget.network(async url=>{
+      const host=new URL(url).hostname;
+      seen.push(({'vxreddit.com':'vx','embedez.com':'ez','r.embeds.now':'embeds','embeds.now':'file'})[host]);
+      if(host==='vxreddit.com'&&mode!=='unknown')return redditPlayer('quota1');
+      if(host==='r.embeds.now')return redditEmbedsCard('quota1');
+      return new Response(null,{status:503});
+    });
+    let reads=0;
+    const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{},
+      health:async()=>{
+        reads++;
+        if(mode==='unavailable')throw new Error('health unavailable');
+        return {reddit:{embeds:{checked_at:stamp,cooldown_until:mode==='cooldown'?stamp+60:0}}};
+      }};
+    const link={platform:'reddit',url:'https://reddit.com/comments/quota1/',videoExpected:mode!=='new'&&mode!=='unknown'};
+    await preferSavedMedia(link,{media:{bucket,secret,origin},budget},store,net,{save:true,fallback:mode!=='disabled'});
+    assert.deepEqual(seen,expected,mode);
+    assert.ok(budget.limits.fetches-budget.fetches>=12,mode);
+    assert.equal(reads,mode==='disabled'||mode==='unknown'||remaining===14?0:1,mode);
+  }
+});
+
+test('Reddit Embeds.now retry leaves half the remaining time for RedditEZ',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const bucket={head:async()=>null,list:async()=>({objects:[],truncated:false})};
+  const store={claimRecent:async()=>true,reserveMediaAttempt:async()=>0,releaseRecent:async()=>{}};
+  const seen=[];
+  const net=async(url,{signal})=>{
+    const host=new URL(url).hostname;
+    if(host==='vxreddit.com')t.mock.timers.tick(8000);
+    if(host==='r.embeds.now') {
+      t.mock.timers.tick(6999);
+      assert.equal(signal.aborted,false);
+      t.mock.timers.tick(1);
+    }
+    seen.push([host,signal.aborted]);
+    if(signal.aborted)throw signal.reason;
+    return new Response(null,{status:503});
+  };
+  const link={platform:'reddit',url:'https://reddit.com/comments/timer1/',videoExpected:true};
+  await preferSavedMedia(link,{media:{bucket,secret,origin}},store,net,{save:true,health:{}});
+  assert.deepEqual(seen,[['vxreddit.com',false],['r.embeds.now',true],['embedez.com',false]]);
+  assert.equal(link.mediaStatus,'timeout');
 });
 
 test('an incomplete Reddit video start uses the alternate before saving or sending',async()=>{
@@ -868,7 +1021,7 @@ test('Reddit video cards with only a poster use the second source or keep Retry 
       } else {
         assert.match(sent.text,/thumbnail/);
         assert.ok(sent.reply_markup.inline_keyboard.flat().some(b=>b.text==='Retry video'));
-        assert.equal(downloads.length,2);
+        assert.deepEqual(downloads.map(u=>new URL(u).hostname),['vxreddit.com','embedez.com','r.embeds.now']);
       }
     } finally {mediaResponse=undefined;}
   }
