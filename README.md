@@ -2,18 +2,20 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.0.0** cleans public post links on request in two approved Telegram groups. Ordinary messages are left alone.
+KkInstafix **3.1.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. It leaves the original message in place.
 
 ## How to use it
 
-Send `/clean` followed by up to eight public post URLs separated by spaces. You can also reply to your own plain link with `/clean` when Telegram includes the original message. If a command goes unanswered, address it to the bot with `/clean@YourBotName`.
+Paste up to eight public post links in a message or caption. The bot replies once with the cleaned links, omitting the surrounding conversation. Instagram, Reddit, TikTok, X and YouTube are supported. It ignores other conversations, forwarded messages, hidden links, spoilers, code, edits and posts where previews are disabled.
 
 The reply contains links to the original sites. The bot removes tracking parameters and keeps supported details such as timestamps and Instagram carousel positions. Telegram decides whether to render a preview of the first link. Some posts show only a link or a still image.
 
 - Use public links you have permission to share. The bot does not check the visibility or ownership of a post.
-- Full post links work best. Redirects, hidden links, forwarded messages and unsupported destinations are ignored or rejected.
+- Send `/optout` in the group to stop automatic replies to your posts there. Send `/optin` to resume. Your preference does not affect anyone else or change what you see from others.
+- You can still send `/clean` followed by a public link or reply to your own plain link with `/clean`. This works even after opting out. If necessary, address the command to the bot with `/clean@YourBotName`.
+- Full post links work best. The bot recognises selected official TikTok and Reddit share links without opening them. It never follows redirects.
 - Use `/privacy` for the [privacy notice](https://kkinstafix.legend-mysterio.workers.dev/privacy). For copyright or deletion requests, use `/report` for instructions and message a group admin privately.
-- To clear personal records from the previous bot database, send `/deleteme` to the bot privately and confirm there. Telegram history and copies held by others are separate.
+- To clear your opt-outs and previous personal records, send `/deleteme` to the bot privately and confirm there. Automatic replies will resume. Telegram history and copies held by others are separate.
 
 The production Worker has no automatic reposts, external preview providers, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 

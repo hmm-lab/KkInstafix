@@ -52,6 +52,19 @@ export class Store {
   async choose(chat,platform,provider) {await this.stmt('INSERT OR REPLACE INTO provider_settings VALUES(?,?,?)',chat,platform,provider).run();}
   async override(chat,platform,enabled) {await this.stmt('INSERT OR REPLACE INTO platform_overrides VALUES(?,?,?)',chat,platform,enabled).run();}
   async opt(chat,user,value) {await this.stmt(value?'INSERT OR IGNORE INTO optout_users VALUES(?,?)':'DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user).run();}
+  async claimAutomatic(id,now,chat,user) {
+    // Atomically mark ignored posts complete so a replay after /optin stays silent.
+    const row=await this.stmt(`INSERT INTO deliveries VALUES(?,CASE WHEN
+      EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)
+      OR EXISTS(SELECT 1 FROM blocked_users WHERE chat_id=? AND user_id=?)
+      OR EXISTS(SELECT 1 FROM chat_settings WHERE chat_id=? AND enabled=0)
+      THEN 'done' ELSE 'processing' END,?)
+      ON CONFLICT(update_id) DO UPDATE SET ts=excluded.ts,state=excluded.state
+      WHERE deliveries.state='processing' AND deliveries.ts<? RETURNING state`,
+      id,chat,user,chat,user,chat,now,now-120).first();
+    if(row)return row.state==='done'?'quiet':'claimed';
+    return this.claimStatus(id);
+  }
   async mute(chat,user,value) {await this.stmt(value?'INSERT OR IGNORE INTO blocked_users VALUES(?,?)':'DELETE FROM blocked_users WHERE chat_id=? AND user_id=?',chat,user).run();}
   async claimUpdate(id,now,plain=null) {
     if(plain) {

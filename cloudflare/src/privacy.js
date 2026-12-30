@@ -1,17 +1,18 @@
 import {stripTracking,trim} from './links.js';
 import {VERSION} from './version.js';
 
-const HELP='KkInstafix now cleans links only on request. Send /clean followed by a public post URL, or reply to your own link with /clean. Telegram may show a preview from the original site. Use only links you have permission to share.\n\n/privacy · /report · /deleteme';
+const HELP='Paste a public post link and I’ll reply with the cleaned link. Telegram decides whether to show a preview. Share only links you have permission to share.\n\n/optout stops automatic replies to your posts in this group. /optin turns them back on. /clean still works on request.\n/privacy · /report · /deleteme';
 const REPORT='For a copyright, privacy or removal request, message a group admin privately. Give the message date and a reference to the post. Do not send sensitive material here. This command gives instructions and does not file a report.';
-const PRIVATE='Link cleaning is available only in the approved groups. Use /privacy, /report or /deleteme here.';
+const PRIVATE='Link cleaning is available only in the approved groups. Send /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
-  ['Your choice','Use /clean only for public links you are entitled to share. The bot never rewrites ordinary posts. Stop using the command at any time. No automatic downloads, media hosting, reposts or third-party preview services are enabled.'],
-  ['What is processed','Telegram sends updates to a Cloudflare Worker. Depending on your chat settings these may include ordinary messages, sender details, chat IDs, captions and replies. The Worker discards unrelated updates. It uses command text, message and chat IDs and your Telegram ID to check access, process requests and reply. It can read a link from your own message when you reply to it with /clean.'],
+  ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It leaves the original message in place and never downloads, hosts or uploads media.'],
+  ['Your choice','Send /optout in a group to stop automatic replies to your posts there. Send /optin to resume. These choices do not affect other members or other groups. You can still use /clean to request an individual reply.'],
+  ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
   ['Where links go','The bot cleans URLs locally and replies in the same group. Telegram may contact the original website to create a preview. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
-  ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
+  ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and the group ID until you opt back in or delete the preference. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
   ['Earlier versions','Earlier versions saved original posts, user IDs, counts, preferences and media. Cleanup now targets old posts and counts after 24 hours. Old media links have been disabled. Cloudflare removes files on its storage schedule. Cleanup can take longer and database backups may persist for up to seven days on the Free plan.'],
-  ['Your controls','Use /deleteme in a private chat with the bot to remove legacy records tied to your Telegram ID. Contact a group admin privately to request access, correction, deletion, or to raise an objection. This cannot erase other people’s copies or Telegram chat history. You can also raise a data protection concern with the UK Information Commissioner’s Office.'],
+  ['Your controls','Use /deleteme in a private chat with the bot to remove legacy records and all opt-outs tied to your Telegram ID. Automatic replies then resume. Contact a group admin privately to request access, correction, deletion, or to raise an objection. This cannot erase other people’s copies or Telegram chat history. You can also raise a data protection concern with the UK Information Commissioner’s Office.'],
   ['Reports',REPORT],
 ];
 
@@ -36,18 +37,26 @@ export function approvedChats(env) {
 export function telegramOnly(url,init) {
   const u=new URL(url);
   if(u.origin!=='https://api.telegram.org'||u.username||u.password||u.search||u.hash||
-     !/^\/bot\d+:[\w-]+\/(?:sendMessage|getMe|getWebhookInfo|setWebhook)$/.test(u.pathname)||
+     !/^\/bot\d+:[\w-]+\/(?:sendMessage|getMe|getChatMember|getWebhookInfo|setWebhook)$/.test(u.pathname)||
      init.method!=='POST')throw new Error('Unsupported request');
   return fetch(u.href,{...init,redirect:'manual'});
 }
 
-const allowed=new Set(['start','help','about','privacy','report','deleteme','clean','version','status','optout']);
+const allowed=new Set(['start','help','about','privacy','report','deleteme','clean','version','status','optout','optin']);
 export function parseCommand(msg,env,username) {
-  if(typeof msg?.text!=='string'||!Number.isSafeInteger(msg.from?.id)||msg.from.id<=0||msg.from.is_bot||
-      msg.sender_chat||msg.via_bot||msg.forward_origin||msg.forward_date||!Number.isSafeInteger(msg.chat?.id))return null;
+  const body=msg?.text??msg?.caption;
+  if(typeof body!=='string'||!Number.isSafeInteger(msg.from?.id)||msg.from.id<=0||msg.from.is_bot||
+      msg.sender_chat||msg.via_bot||msg.forward_origin||msg.forward_date||msg.is_automatic_forward||
+      msg.forward_from||msg.forward_from_chat||!Number.isSafeInteger(msg.chat?.id))return null;
   const direct=msg.chat.type==='private'&&msg.chat.id===msg.from.id;
   const group=['group','supergroup'].includes(msg.chat.type)&&approvedChats(env).includes(msg.chat.id);
   if(!group&&!direct)return null;
+  if(!body.trimStart().startsWith('/')) {
+    if(!group)return null;
+    const links=automaticLinks(msg,body);
+    return links?{name:'automatic',direct:false,links}:null;
+  }
+  if(typeof msg.text!=='string')return null;
   const match=msg.text.trim().match(/^\/([a-z]+)(?:@([a-z0-9_]+))?(?:\s+([\s\S]*))?$/i);
   if(!match||(match[2]&&username!==undefined&&match[2].toLowerCase()!==username.toLowerCase()))return null;
   const name=match[1].toLowerCase();
@@ -61,12 +70,15 @@ export function parseCommand(msg,env,username) {
 const routes=[
   [['instagram.com'],/^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/[\w-]+\/?$/,['img_index']],
   [['reddit.com','old.reddit.com','new.reddit.com'],/^\/(?:(?:r\/\w+\/)?comments|gallery)\/[a-z\d]+(?:\/[\w%-]+){0,2}\/?$/i,[]],
+  [['reddit.com'],/^\/r\/\w+\/s\/[a-zA-Z0-9]{5,24}\/?$/,[]],
   [['redd.it'],/^\/[a-z\d]{5,8}\/?$/i,[]],
   [['youtube.com','m.youtube.com','music.youtube.com'],/^\/(?:watch|(?:shorts|live|embed)\/[\w-]+)\/?$/,['v','t','start','list','index']],
   [['youtu.be'],/^\/[\w-]+\/?$/,['t','start','list','index']],
   [['x.com','twitter.com','mobile.twitter.com'],/^\/(?:\w+|i\/web)\/status\/\d+(?:\/(?:photo|video)\/\d+)?\/?$/,[]],
   [['facebook.com','m.facebook.com','fb.com'],/^\/(?:reel\/\d+|[\w.]+\/(?:videos|posts)\/[\w-]+|watch|photo)\/?$/,['v','fbid']],
   [['tiktok.com'],/^\/@[\w.-]+\/(?:video|photo)\/\d+\/?$/,[]],
+  [['vm.tiktok.com','vt.tiktok.com'],/^\/[a-zA-Z0-9]{5,24}\/?$/,[]],
+  [['tiktok.com'],/^\/t\/[a-zA-Z0-9]{5,24}\/?$/,[]],
   [['threads.net','threads.com'],/^\/@[\w.]+\/post\/[\w-]+\/?$/,[]],
   [['bsky.app'],/^\/profile\/[\w.:-]+\/post\/[\w-]+\/?$/,[]],
   [['open.spotify.com'],/^\/(?:intl-[a-z]+\/)?(?:episode|show|track|album|playlist|artist)\/[a-zA-Z0-9]+\/?$/,[]],
@@ -105,11 +117,31 @@ export function officialLink(raw) {
   return stripTracking(u.href);
 }
 
+function protectedSource(source) {
+  return source.has_protected_content||source.has_media_spoiler||source.external_reply||
+    [...(source.entities??[]),...(source.caption_entities??[])].some(e=>
+      ['spoiler','text_link','code','pre','blockquote','expandable_blockquote'].includes(e.type));
+}
+
+// Inspect only the current message. Never promote a quoted or hidden destination,
+// forward accompanying text, follow redirects or inspect an attached file.
+function automaticLinks(msg,body) {
+  if(msg.link_preview_options?.is_disabled||msg.quote||protectedSource(msg))return null;
+  const entities=msg.entities??msg.caption_entities??[];
+  if(entities.some(e=>e.type==='bot_command'))return null;
+  const spans=entities.filter(e=>e.type==='url');
+  // Telegram indexes entities in UTF-16 code units, as does JS slice.
+  const candidates=spans.length?spans.map(e=>body.slice(e.offset,e.offset+e.length)):
+    body.split(/\s+/).map(s=>s.replace(/^[([<]+/,'')).filter(s=>/^(?:https?:\/\/|(?:[\w-]+\.)+[a-z]{2,}\/)/i.test(s));
+  if(!candidates.length||candidates.length>8)return null;
+  const links=[...new Set(candidates.map(s=>officialLink(trim(s)[0])).filter(Boolean))];
+  return links.length&&links.join('\n').length<=4096?links:null;
+}
+
 function cleanLinks(command,msg) {
   const source=command.args?msg:msg.reply_to_message;
-  if(!source||source.from?.id!==msg.from.id||source.sender_chat||source.forward_origin||source.has_protected_content||
-      source.has_media_spoiler||source.via_bot||source.external_reply||
-      [...(source.entities??[]),...(source.caption_entities??[])].some(e=>['spoiler','text_link'].includes(e.type)))return null;
+  if(!source||source.from?.id!==msg.from.id||source.sender_chat||source.forward_origin||source.forward_date||
+      source.via_bot||protectedSource(source))return null;
   const input=command.args||source.text||source.caption||'';
   const tokens=input.trim().split(/\s+/);
   if(!tokens.length||tokens.length>8)return null;
@@ -134,29 +166,34 @@ async function eraseOwnRecords(store,user) {
 export async function handleCommand(command,msg,store,tg,env,ctx) {
   const {name,direct,args}=command,chat=msg.chat.id;
   let text=direct?PRIVATE:HELP,preview;
-  if(name==='clean') {
-    const links=cleanLinks(command,msg);
+  if(name==='automatic'||name==='clean') {
+    const links=name==='automatic'?command.links:cleanLinks(command,msg);
     if(links) {text=links.join('\n');preview=links[0];}
     else text='Send /clean with up to 8 supported public post URLs, or reply to your own plain link. Private, hidden, shortened and unsupported links cannot be resolved.';
   } else if(name==='privacy') {
-    text='Cleaning is optional. Only official links are returned to this group. Telegram may fetch a preview. No new links or message bodies are saved by the bot. /report gives contact instructions.\n'+new URL('/privacy',env.WEBHOOK_URL).href;
+    text='Approved groups get automatic replies to supported links. Telegram may fetch a preview. No new links or message bodies are saved. /optout in a group stores your ID and that group ID to pause replies to your posts. /optin removes the preference. /report gives contact instructions.\n'+new URL('/privacy',env.WEBHOOK_URL).href;
+  } else if(name==='optout'||name==='optin') {
+    if(!direct) {
+      await store.opt(chat,msg.from.id,name==='optout');
+      text=name==='optout'?'Automatic replies to your posts are off in this group. You can still use /clean or send /optin to resume.':
+        'Automatic replies to your posts are on in this group. Send /optout to pause them.';
+    }
   } else if(name==='report')text=REPORT;
   else if(name==='deleteme') {
     if(!direct)text='Open a private chat with this bot and send /deleteme. Do not post personal details here.';
-    else if(args!=='confirm')text='This removes legacy posts, statistics and preferences tied to your Telegram ID across chats. Telegram messages and other people’s copies are unaffected. Send /deleteme confirm here to proceed.';
+    else if(args!=='confirm')text='This removes legacy posts, statistics and preferences across chats, including opt-outs. Automatic replies to your posts will resume. Telegram messages and other people’s copies are unaffected. Send /deleteme confirm here to proceed.';
     else {
       await eraseOwnRecords(store,msg.from.id);
-      text='Removed the legacy records linked to your ID from the active bot database. Telegram messages, backups and other people’s copies are separate. Use /report for help.';
+      text='Removed your legacy records and opt-outs from the active bot database. Send /optout in a group to pause automatic replies again. Telegram messages, backups and other people’s copies are separate. Use /report for help.';
     }
-  } else if(name==='version'||name==='status')text='KkInstafix '+VERSION+' · Manual link cleaning only. Automatic reposts and media downloads are off.';
-  else if(name==='optout')text='There is no automatic processing of shared links. You can stop using /clean at any time.';
+  } else if(name==='version'||name==='status')text='KkInstafix '+VERSION+' · Automatic link cleaning in approved groups. Media downloads are off. Use /optout or /optin in the group.';
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
   await tg.send(chat,text,{message_thread_id:msg.message_thread_id,
     reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false},
     link_preview_options:preview?{is_disabled:false,url:preview,prefer_large_media:true}:{is_disabled:true}});
   ctx.sent=true;
   // Staging records a receipt only after Telegram accepts the cleaned reply.
-  if(ctx.releaseDrill&&preview) {
+  if(ctx.releaseDrill&&preview&&name==='clean') {
     await store.stmt('INSERT OR REPLACE INTO release_checks VALUES(?,?,?)',
       'clean:'+ctx.releaseDrill.id,ctx.releaseDrill.build,Math.floor(Date.now()/1000)).run();
   }
