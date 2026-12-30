@@ -1,17 +1,23 @@
 # KkInstafix on Cloudflare
 
-## Version 3.1.0
+## Version 3.2.0
 
 The production entry point is `src/worker.js`. It accepts commands and visible post links in approved groups. It discards unrelated messages before database admission. For eligible posts the Worker checks the sender’s group preference, claims the update once and sends a text reply with cleaned HTTPS links. Telegram may preview the first link. The Worker never opens the destination, inspects media or checks post visibility. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
-An `/optout` records only the sender ID and group ID in the existing preference table. `/optin` removes the record. An explicit `/clean` is available regardless of opt-out. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records and all opt-outs. No new post bodies, links, media or per-user usage statistics are stored.
+An `/optout` records only the sender ID and group ID in the existing preference table and clears external preview permission. `/optin` removes the opt-out. An explicit `/clean` uses the original site regardless of preferences. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records, opt-outs and preview permissions. No new post bodies, links, media or per-user usage statistics are stored.
+
+## External preview consent
+
+- Each member starts with native Telegram previews. `/embeds` explains the recipients and current choice. `/embeds on` saves the time of consent in `user_settings` under `external_previews_v1` for that user and group. `/embeds off` deletes it. A provider preference left by 2.x cannot grant consent. A change to recipients or data shared requires a new key and fresh permission.
+- Only the first cleaned link in an automatic reply can use the fixed routes in `src/embeds.js`. The text still contains the original destination. The Telegram preview URL carries an identifier plus an optional media position. It omits the author handle, post title and tracking codes. The Worker makes no provider requests. See [provider evidence](PROVIDER_REVIEW.md).
+- On a confirmed Telegram preview rejection, retry once using the official URL. Never retry a timeout or a successful reply with no playable media. For a failed card, use `/clean` on your own post.
 
 ## Configuration
 
 - Use the existing Worker, webhook and D1 database. Keep `CONFIG_KEY`, `WEBHOOK_SECRET` and the encrypted bot token. Keep the existing webhook URL and set `RELEASE_BUILD` to the full commit SHA.
 - Set secret `ALLOWED_CHAT_IDS` to one or two comma-separated negative group IDs with no spaces. Missing, invalid or duplicate values disable group access. Keep the values out of Git, logs and public configuration. No command adds a group.
 - Keep production and staging separate. For managed releases configure `ADMIN_HASH` and `RELEASE_CHAT_ID`, and use the approved staging test group for the staging release chat. Never set `RELEASE_DRILL` manually in production.
-- Explain automatic replies and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. The bot needs ordinary message delivery plus permission to send text and link previews. Telegram already delivers messages to group admins. For a non-admin bot, disabling Group Privacy in BotFather and re-adding the bot enables delivery. That setting applies to all groups, so limit membership to approved groups. The Worker independently checks the allowlist. It needs no deletion privileges.
+- Explain automatic replies, optional `/embeds` and `/optout` to members and register the Worker's `/privacy` URL with BotFather. Keep inline mode off. The bot needs ordinary message delivery plus permission to send text and link previews. Telegram already delivers messages to group admins. For a non-admin bot, disabling Group Privacy in BotFather and re-adding the bot enables delivery. That setting applies to all groups, so limit membership to approved groups. The Worker independently checks the allowlist. It needs no deletion privileges.
 - New activations subscribe only to messages. Existing webhooks may still receive older update types. The Worker discards those updates. Do not reset the bot token or drop pending updates to upgrade.
 - Leave R2 unbound. Keep lifecycle expiry and private access on the legacy bucket until objects expire. Bucket names in deployment files are retained for environment separation checks.
 - Run the existing hourly cron at `17 * * * *` UTC. It deletes expired records in batches of up to 250 per table. Delivery IDs and legacy posts and counts have a 24-hour target. Daily usage counters have a seven-day target. Cleanup can lag if the free budget is exhausted. No provider checks run.
@@ -20,11 +26,11 @@ An `/optout` records only the sender ID and group ID in the existing preference 
 
 Run `npm ci --prefix cloudflare`, `npm run build --prefix cloudflare`, `npm test --prefix cloudflare`, the Python tests, `python tools/check_release.py --base origin/main` and `python tools/release_cloudflare.py --dry-run`. Only deploy the tested `dist/worker.js`. The legacy fixture exists for offline regression tests and has no production switch.
 
-The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Paste an official link, verify one reply and confirm the original remains intact. Test `/optout` and `/optin` using two senders. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, zero provider options and disabled saved media. Check `GET /privacy` and retired routes after promotion.
+The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Test a public post before and after `/embeds on`, then repeat with `/embeds off` and a second sender. Verify a single reply with the official link. Test `/optout` and `/optin`. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `opt-in` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
 
 For a one-time Telegram delivery check, an operator with D1 access can insert a `release_checks` row with nonce `check-delivery:<full release SHA>`, the matching build and current Unix timestamp. The next hourly cleanup consumes a matching request less than one hour old. It checks the bot's own membership, privacy flag and webhook, without messaging any group. A `delivery:` receipt contains aggregate results only. Actual preview rendering still depends on Telegram and the original site.
 
-Record the current deployment and version before promotion. Roll back to 3.0.0 for manual-only service if needed and recheck health and privacy. A live rollback to 2.x or Python would restore legacy provider and media access.
+Record the current deployment and version before promotion. Roll back to 3.1.0 for automatic native-only service and recheck health and privacy. Retire the consent key before re-enabling external previews after a rollback so new opt-outs remain effective. A live rollback to 2.x or Python would restore legacy provider and media access.
 
 <details>
 <summary>Historical 2.x runbook. Obsolete permissions, release drills and storage settings appear below.</summary>

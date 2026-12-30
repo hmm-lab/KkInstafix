@@ -1,18 +1,23 @@
 import {stripTracking,trim} from './links.js';
 import {VERSION} from './version.js';
+import {richPreview} from './embeds.js';
+import {TelegramError} from './telegram.js';
 
-const HELP='Paste a public post link and I’ll reply with the cleaned link. Telegram decides whether to show a preview. Share only links you have permission to share.\n\n/optout stops automatic replies to your posts in this group. /optin turns them back on. /clean still works on request.\n/privacy · /report · /deleteme';
+const HELP='Paste a public post link and I’ll reply with the cleaned link. Telegram decides whether to show a preview. Share only links you have permission to share.\n\n/embeds explains optional third-party previews. /clean always uses the original site.\n/optout stops automatic replies and clears your preview choice here. /optin resumes automatic replies with native previews.\n/privacy · /report · /deleteme';
 const REPORT='For a copyright, privacy or removal request, message a group admin privately. Give the message date and a reference to the post. Do not send sensitive material here. This command gives instructions and does not file a report.';
-const PRIVATE='Link cleaning is available only in the approved groups. Send /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
+const PRIVATE='Link cleaning is available only in the approved groups. Send /embeds, /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
+const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. The bot cannot check whether a post is public.';
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
   ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It leaves the original message in place and never downloads, hosts or uploads media.'],
-  ['Your choice','Send /optout in a group to stop automatic replies to your posts there. Send /optin to resume. These choices do not affect other members or other groups. You can still use /clean to request an individual reply.'],
+  ['Your choice','Send /optout in a group to stop automatic replies to your posts there and revoke permission for external previews. Send /optin to resume with native previews. These choices do not change the settings of other members or groups. You can still use /clean for an individual reply with a native preview.'],
   ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
-  ['Where links go','The bot cleans URLs locally and replies in the same group. Telegram may contact the original website to create a preview. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
-  ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and the group ID until you opt back in or delete the preference. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
+  ['Where links go','The bot cleans URLs locally and replies in the same group. Telegram may contact the original website to create a preview. External previews are off by default. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
+  ['Optional external previews',EMBEDS_INFO],
+  ['How to control previews','Send /embeds on in an approved group to allow external previews for future automatic replies to your posts there. Send /embeds off to switch back. Only the first link is eligible. The preview services are fxinstagram.com, r.embeds.now, tt.embeds.now and fxtwitter.com. The preview URL excludes Telegram names, user and group IDs, captions and tracking codes. Opening a preview may connect you to the service. Changes do not erase existing previews or provider caches.'],
+  ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and group ID until you opt back in or delete the preference. Enabling external previews stores those IDs and the time of your choice until you turn them off, opt out or delete your preferences. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
   ['Earlier versions','Earlier versions saved original posts, user IDs, counts, preferences and media. Cleanup now targets old posts and counts after 24 hours. Old media links have been disabled. Cloudflare removes files on its storage schedule. Cleanup can take longer and database backups may persist for up to seven days on the Free plan.'],
-  ['Your controls','Use /deleteme in a private chat with the bot to remove legacy records and all opt-outs tied to your Telegram ID. Automatic replies then resume. Contact a group admin privately to request access, correction, deletion, or to raise an objection. This cannot erase other people’s copies or Telegram chat history. You can also raise a data protection concern with the UK Information Commissioner’s Office.'],
+  ['Your controls','Use /deleteme in a private chat with the bot to remove legacy records, opt-outs and external preview permissions tied to your Telegram ID. Automatic replies then resume with native previews. Contact a group admin privately to request access, correction, deletion, or to raise an objection. This cannot erase other people’s copies or Telegram chat history. You can also raise a data protection concern with the UK Information Commissioner’s Office.'],
   ['Reports',REPORT],
 ];
 
@@ -42,7 +47,7 @@ export function telegramOnly(url,init) {
   return fetch(u.href,{...init,redirect:'manual'});
 }
 
-const allowed=new Set(['start','help','about','privacy','report','deleteme','clean','version','status','optout','optin']);
+const allowed=new Set(['start','help','about','privacy','report','deleteme','clean','version','status','optout','optin','embeds']);
 export function parseCommand(msg,env,username) {
   const body=msg?.text??msg?.caption;
   if(typeof body!=='string'||!Number.isSafeInteger(msg.from?.id)||msg.from.id<=0||msg.from.is_bot||
@@ -163,6 +168,21 @@ async function eraseOwnRecords(store,user) {
   ]);
 }
 
+async function previewChoice(action,msg,store) {
+  const chat=msg.chat.id,user=msg.from.id;
+  if(action==='off') {
+    await store.revokeEmbeds(chat,user).run();
+    return 'External previews are off for your posts in this group. Your automatic reply setting is unchanged.';
+  }
+  if(action==='on'&&!protectedSource(msg)&&!msg.quote&&Number.isSafeInteger(msg.date)) {
+    if(!await store.enableEmbeds(chat,user,msg.date))return 'Automatic replies are paused for you here. Use /optin first, then /embeds on if you want external previews.';
+    return 'External previews are on for your posts in this group. Use /embeds off to switch back or /clean for one native preview.\n\n'+EMBEDS_INFO;
+  }
+  const enabled=await store.embedsEnabled(chat,user,Math.floor(Date.now()/1000));
+  return 'External previews for you in this group are '+(enabled?'on':'off')+'.\n\n'+EMBEDS_INFO+
+    '\n\nSend /embeds on to agree or /embeds off to stop. Use /clean for a native preview. See /privacy for details.';
+}
+
 export async function handleCommand(command,msg,store,tg,env,ctx) {
   const {name,direct,args}=command,chat=msg.chat.id;
   let text=direct?PRIVATE:HELP,preview;
@@ -171,26 +191,37 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
     if(links) {text=links.join('\n');preview=links[0];}
     else text='Send /clean with up to 8 supported public post URLs, or reply to your own plain link. Private, hidden, shortened and unsupported links cannot be resolved.';
   } else if(name==='privacy') {
-    text='Approved groups get automatic replies to supported links. Telegram may fetch a preview. No new links or message bodies are saved. /optout in a group stores your ID and that group ID to pause replies to your posts. /optin removes the preference. /report gives contact instructions.\n'+new URL('/privacy',env.WEBHOOK_URL).href;
+    text='Approved groups get automatic replies to supported links. Telegram may fetch a preview. External previews are optional. Use /embeds for details or /embeds off to revoke. No new links or message bodies are saved. /optout stops automatic replies to your posts here. /report gives contact instructions.\n'+new URL('/privacy',env.WEBHOOK_URL).href;
+  } else if(name==='embeds') {
+    text=direct?PRIVATE:await previewChoice(args.toLowerCase(),msg,store);
   } else if(name==='optout'||name==='optin') {
     if(!direct) {
       await store.opt(chat,msg.from.id,name==='optout');
-      text=name==='optout'?'Automatic replies to your posts are off in this group. You can still use /clean or send /optin to resume.':
-        'Automatic replies to your posts are on in this group. Send /optout to pause them.';
+      text=name==='optout'?'Automatic replies to your posts are off in this group. External preview permission was cleared. You can still use /clean or send /optin to resume.':
+        'Automatic replies to your posts are on in this group. /embeds shows your preview choice. Send /optout to pause replies.';
     }
   } else if(name==='report')text=REPORT;
   else if(name==='deleteme') {
     if(!direct)text='Open a private chat with this bot and send /deleteme. Do not post personal details here.';
-    else if(args!=='confirm')text='This removes legacy posts, statistics and preferences across chats, including opt-outs. Automatic replies to your posts will resume. Telegram messages and other people’s copies are unaffected. Send /deleteme confirm here to proceed.';
+    else if(args!=='confirm')text='This removes legacy posts, statistics and preferences across chats, including opt-outs and external preview permissions. Automatic replies resume with native previews. Telegram messages and other people’s copies are unaffected. Send /deleteme confirm here to proceed.';
     else {
       await eraseOwnRecords(store,msg.from.id);
-      text='Removed your legacy records and opt-outs from the active bot database. Send /optout in a group to pause automatic replies again. Telegram messages, backups and other people’s copies are separate. Use /report for help.';
+      text='Removed your legacy records, opt-outs and external preview permissions. Send /optout in a group to pause automatic replies again. Telegram messages, backups and other people’s copies are separate. Use /report for help.';
     }
-  } else if(name==='version'||name==='status')text='KkInstafix '+VERSION+' · Automatic link cleaning in approved groups. Media downloads are off. Use /optout or /optin in the group.';
+  } else if(name==='version'||name==='status')text='KkInstafix '+VERSION+' · Automatic link cleaning in approved groups. Media downloads are off. Use /embeds to manage optional external previews and /optout or /optin for replies.';
+  const candidate=name==='automatic'?richPreview(preview):null;
+  const rich=candidate&&await store.embedsEnabled(chat,msg.from.id,msg.date)?candidate:null;
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
-  await tg.send(chat,text,{message_thread_id:msg.message_thread_id,
+  const send=url=>tg.send(chat,text,{message_thread_id:msg.message_thread_id,
     reply_parameters:{message_id:msg.message_id,allow_sending_without_reply:false},
-    link_preview_options:preview?{is_disabled:false,url:preview,prefer_large_media:true}:{is_disabled:true}});
+    link_preview_options:url?{is_disabled:false,url,prefer_large_media:true}:{is_disabled:true}});
+  try {await send(rich?.url??preview);}
+  catch(error) {
+    // Retry once only after a confirmed preview rejection. An ambiguous send
+    // or an accepted card with missing media must never create a second post.
+    if(!rich||!(error instanceof TelegramError)||error.code!==400||!/web.?page|link.?preview|wrong (?:http )?url|invalid url/i.test(error.message))throw error;
+    await send(preview);
+  }
   ctx.sent=true;
   // Staging records a receipt only after Telegram accepts the cleaned reply.
   if(ctx.releaseDrill&&preview&&name==='clean') {

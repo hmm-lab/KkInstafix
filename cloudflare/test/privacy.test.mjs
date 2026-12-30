@@ -4,11 +4,13 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
 import {approvedChats,officialLink,telegramOnly} from '../src/privacy.js';
+import {richPreview} from '../src/embeds.js';
 import {VERSION} from '../src/version.js';
 
 const origin='https://bot.example',secret='webhook-secret-test',calls=[];
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const bundle=new URL('../dist/worker.js',import.meta.url);
+let nextError;
 const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundle.pathname,
   d1Databases:{DB:'privacy-test'},r2Buckets:{MEDIA_BUCKET:'must-stay-unused'},compatibilityDate:'2026-08-06',
   bindings:{ALLOWED_CHAT_IDS:'-101,-102',CONFIG_KEY:'ab'.repeat(32),SETUP_HASH:digest('setup'),RELEASE_BUILD:'b'.repeat(40),
@@ -16,6 +18,12 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
   outboundService:async request=>{
     const url=new URL(request.url),method=url.pathname.split('/').at(-1);
     calls.push({host:url.hostname,method,data:await request.json()});
+    if(method==='sendMessage'&&nextError) {
+      const error=nextError;
+      nextError=null;
+      if(error==='unconfirmed')return new Response('Unknown result',{status:502});
+      return Response.json({ok:false,error_code:400,description:error},{status:400});
+    }
     const result=method==='getMe'?{id:765,is_bot:true,username:'ExampleBot',can_read_all_group_messages:false}:
       method==='getWebhookInfo'?{url:origin+'/webhook',allowed_updates:['message']}:
       method==='getChatMember'?{status:calls.at(-1).data.chat_id===-101?'administrator':'member'}:
@@ -25,7 +33,7 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
 const send=(path,payload,headers={})=>mf.dispatchFetch(origin+path,{method:'POST',
   headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});
 let db,seq=0;
-const msg=(text,chat=-101,extra={})=>({message_id:11,text,from:{id:45,is_bot:false},
+const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{id:45,is_bot:false},
   chat:{type:chat<0?'supergroup':'private',id:chat},...extra});
 const hook=body=>send('/webhook',body,{'X-Telegram-Bot-Api-Secret-Token':secret});
 async function update(message,fields={}) {
@@ -56,7 +64,8 @@ test('deployed bundle excludes media senders, rejects saved URLs even with R2 an
   assert.equal(health.mode,'automatic-official-links');
   assert.equal(health.approved_groups,2);
   assert.equal(health.saved_media,false);
-  assert.equal(health.provider_options,0);
+  assert.equal(health.provider_options,4);
+  assert.equal(health.external_previews,'opt-in');
   assert.doesNotMatch(JSON.stringify(health),/-101|-102/);
   for(const method of ['GET','HEAD'])assert.equal((await mf.dispatchFetch(origin+'/saved/daily/example/file',{method})).status,410);
   assert.equal((await send('/admin/check-providers',{},{Authorization:'Bearer admin'})).status,410);
@@ -183,6 +192,118 @@ test('opt-out is scoped to the sender and group, permits explicit cleaning and r
   await db.prepare('DELETE FROM chat_settings').run();
 });
 
+test('only explicit sender consent in an approved group enables rich previews',async()=>{
+  const raw='https://x.com/CreatorName/status/987654321';
+  const preview=async message=>(await update(message))?.link_preview_options.url;
+  assert.equal(await preview(msg(raw)),raw);
+  assert.match((await update(msg('/embeds on',45))).text,/inside the group/);
+  for(const input of [msg('/embeds on',-300),msg('/embeds on',-101,{forward_origin:{}}),
+    msg('/embeds on',-101,{via_bot:{id:32}}),msg('/embeds on',-101,{sender_chat:{id:-101}}),
+    msg('/embeds on',-101,{from:{is_bot:true,id:99}}),msg('/embeds@WrongBot on')])
+    assert.equal(await update(input),undefined);
+  for(const input of [msg('/embeds'),msg('/embeds on please'),msg('/embeds on',-101,{entities:[{type:'code'}]})])
+    assert.match((await update(input)).text,/are off/);
+  assert.equal(await count('user_settings'),0);
+  await db.prepare("INSERT INTO user_settings VALUES(45,-101,'provider_fallback','1')").run();
+  await update(msg('/optin'));
+  assert.equal(await preview(msg(raw)),raw);
+  const choice=await update(msg('/embeds@ExampleBot on'));
+  assert.match(choice.text,/on for your posts/);
+  assert.match(choice.text,/FxInstagram.*Embeds.now.*FxTwitter/);
+  assert.equal(choice.link_preview_options.is_disabled,true);
+  assert.match((await update(msg('/embeds'))).text,/are on/);
+  assert.equal(await preview(msg(raw)),'https://fxtwitter.com/i/status/987654321');
+  assert.equal(await preview(msg(raw,-102)),raw);
+  assert.equal(await preview(msg(raw,-101,{from:{id:46}})),raw);
+  assert.equal(await preview(msg(raw,-101,{date:1749999900})),raw);
+  assert.equal(await preview(msg('/clean '+raw)),raw);
+  assert.equal(await preview(msg('/clean',-101,{reply_to_message:msg(raw)})),raw);
+  await update(msg('/embeds off'));
+  assert.equal(await preview(msg(raw)),raw);
+  assert.equal(await count('user_settings'),1);
+  await db.prepare("DELETE FROM user_settings WHERE key='provider_fallback'").run();
+});
+
+test('the first eligible destination uses just a post ID and optional media position, with official links in the reply',async()=>{
+  const cases=[
+    ['https://www.instagram.com/SomeAccount/reel/C6bfaFzIqqR/?igsh=tracking','https://fxinstagram.com/reel/C6bfaFzIqqR/'],
+    ['https://instagram.com/p/DKMv_h9o_Oj/?utm_source=tracking&img_index=5','https://fxinstagram.com/p/DKMv_h9o_Oj/?img_index=5'],
+    ['https://www.reddit.com/r/SomeSub/comments/fcim8n/SomeTitle/?share_id=tracking','https://r.embeds.now/comments/fcim8n/'],
+    ['https://redd.it/fcim8n','https://r.embeds.now/comments/fcim8n/'],
+    ['https://www.tiktok.com/@SomeAccount/video/7354154112285527339?is_from_webapp=1','https://tt.embeds.now/v/7354154112285527339.html'],
+    ['https://x.com/SomeAccount/status/266031293945503744/photo/1?s=20','https://fxtwitter.com/i/status/266031293945503744/photo/1'],
+    ['https://twitter.com/i/web/status/20','https://fxtwitter.com/i/status/20'],
+  ];
+  await update(msg('/embeds on',-102));
+  const next='https://x.com/AnotherAuthor/status/123';
+  for(const [raw,want] of cases) {
+    const message=msg(undefined,-102,{caption:'private note '+raw+' '+next,message_thread_id:16,from:{id:45,username:'TelegramName'}});
+    const r=await update(message);
+    assert.equal(r.text,officialLink(raw)+'\n'+next);
+    assert.equal(r.message_thread_id,16);
+    assert.deepEqual(r.link_preview_options,{is_disabled:false,url:want,prefer_large_media:true});
+    assert.doesNotMatch(want,/SomeAccount|SomeSub|SomeTitle|AnotherAuthor|tracking|TelegramName|private note/);
+    assert.equal(calls.length,1);
+    assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
+    assert.equal(calls.length,1);
+  }
+  for(const raw of ['https://youtu.be/Q1rA02?t=11','https://vm.tiktok.com/ZExample1/','https://instagram.com/share/reel/ShareCode1/',
+    'https://www.reddit.com/r/videos/s/Test12345','https://open.spotify.com/track/AbCd1']) {
+    const r=await update(msg(raw+' '+next,-102));
+    assert.equal(r.link_preview_options.url,raw);
+  }
+  for(const extra of [{entities:[{type:'spoiler'}]},{has_protected_content:true},{link_preview_options:{is_disabled:true}}])
+    assert.equal(await update(msg(next,-102,extra)),undefined);
+  for(const table of ['chat_stats','rewritten_messages','message_originals','post_controls','post_operations',
+    'rate_events','telegram_media_ids','recent_events'])assert.equal(await count(table),0,table);
+  const settings=await db.prepare('SELECT * FROM user_settings').all();
+  assert.deepEqual(settings.results,[{chat_id:-102,user_id:45,key:'external_previews_v1',value:'1750000000'}]);
+  await update(msg('/embeds off',-102));
+});
+
+test('untrusted destinations and sensitive parameters never become provider URLs',()=>{
+  for(const input of ['https://instagram.com.evil.example/reel/ABC123/','https://user@instagram.com/p/ABC123/',
+    'https://x.com/account/status/234?token=secret','http://x.com/account/status/234',
+    'https://fxinstagram.com/reel/ABC123/','https://x.com:3000/account/status/123',
+    'https://instagram.com/stories/SomeAccount/123','https://instagram.com/reel/ABC123/?img_index=2&key=secret',
+    'https://www.reddit.com/r/videos/s/abcdef','https://tt.embeds.now/v/7354154112285527339.html',
+    'https://instagram.com/p/ABC123/#private','https://t.me/+Token','https://instagram.com/p/ABC123/?img_index=-1'])
+    assert.equal(richPreview(input),null,input);
+});
+
+test('opt-out clears consent and a later opt-in only restores native previews',async()=>{
+  const raw='https://x.com/SomeAccount/status/123456789';
+  await update(msg('/embeds on'));
+  await update(msg('/optout'));
+  assert.equal(await count('user_settings'),0);
+  assert.match((await update(msg('/embeds on'))).text,/paused/);
+  assert.equal(await update(msg(raw)),undefined);
+  await update(msg('/optin'));
+  assert.equal((await update(msg(raw))).link_preview_options.url,raw);
+  assert.equal(await count('user_settings'),0);
+});
+
+test('only a confirmed preview rejection retries once using the official link',async()=>{
+  const raw='https://instagram.com/reel/C6bfaFzIqqR/';
+  await update(msg('/embeds on'));
+  calls.length=0;
+  nextError='Bad Request: WEBPAGE_CURL_FAILED';
+  const body={update_id:++seq,message:msg(raw)};
+  assert.equal((await hook(body)).status,200);
+  assert.deepEqual(calls.map(c=>c.data.link_preview_options.url),['https://fxinstagram.com/reel/C6bfaFzIqqR/',raw]);
+  assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'&&c.data.text===raw));
+  assert.equal((await (await hook(body)).json()).duplicate,true);
+  assert.equal(calls.length,2);
+  for(const reason of ['unconfirmed','Bad Request: message to be replied not found']) {
+    nextError=reason;
+    await update(msg(raw));
+    assert.equal(calls.length,1);
+    assert.equal((await (await hook({update_id:seq,message:msg(raw)})).json()).duplicate,true);
+    assert.equal(calls.length,1);
+  }
+  await update(msg('/embeds off'));
+});
+
 test('manual replies accept own plain posts and never echo private, hidden or unsupported input',async()=>{
   const link='https://reddit.com/r/videos/comments/abc123/view/?share_id=tracking';
   const reply=extra=>update(msg('/clean',-101,{reply_to_message:msg(link,-101,extra)}));
@@ -216,6 +337,9 @@ test('privacy and reporting work privately without forwarding a report or exposi
   assert.match(html,/Automatic replies/);
   assert.match(html,/\/optout/);
   assert.match(html,/\/optin/);
+  assert.match(html,/\/embeds on/);
+  assert.match(html,/\/embeds off/);
+  assert.match(html,/fxinstagram.com.*r.embeds.now.*tt.embeds.now.*fxtwitter.com/);
   assert.match(html,/24 hours/);
   assert.doesNotMatch(html,/<script|<iframe|-101|-102|webhook-secret-test/i);
   const info=await update(msg('/privacy',45));
@@ -240,6 +364,8 @@ test('private deletion requires confirmation, resolves ownership across groups a
   await db.prepare("INSERT INTO post_operations VALUES('pending',-101,20,?,'callback','pending',?)")
     .bind(JSON.stringify({original:{user_id:45}}),now).run();
   await update(msg('/deleteme confirm',-101));
+  await update(msg('/embeds on',-102));
+  assert.equal(await count('user_settings'),3);
   await update(msg('/optout'));
   assert.match((await update(msg('/deleteme',45))).text,/opt-outs/);
   await update(msg('/deleteme confirm',46));

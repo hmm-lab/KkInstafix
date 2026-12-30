@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-30
+
+### Added
+
+- Add optional external preview cards for Instagram, Reddit, TikTok videos and X. Each member can use `/embeds` to check their setting, `/embeds on` to agree and `/embeds off` to revoke in that group.
+- Keep original links in replies. Build provider URLs from post IDs and media positions. Keep manual cleaning, YouTube and unsupported links on the original site.
+- Clear external preview permission on `/optout` or confirmed private deletion. Explain third-party requests and retention in the privacy notice.
+
 ## [3.1.0] - 2026-12-30
 
 ### Changed

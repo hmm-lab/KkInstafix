@@ -1,4 +1,19 @@
-# Provider retirement — 30 December 2026
+# Optional previews in 3.2.0 — 30 December 2026
+
+The production Worker sends the cleaned original URL as text. For members who opt in, it supplies a separate preview URL to Telegram when the first link qualifies. It does not open that URL, probe providers on a schedule, resolve share codes or copy files. The `/clean` command always uses the original site.
+
+Metadata checks used curated public examples and an identified KkInstafixBot user agent, without following redirects or requesting media. Playback in Telegram remains unverified.
+
+| Platform | Selected hostname | Evidence and limits |
+| --- | --- | --- |
+| Instagram | fxinstagram.com | Reel C6bfaFzIqqR returned video metadata. DBPVOg2TonD returned an image. The DKMv_h9o_Oj carousel returned image metadata for position 2 and video metadata for position 5. The URL keeps the shortcode and optional position. |
+| Reddit | r.embeds.now | The ID-only route for fcim8n returned video and image metadata and 92dd8 returned a text card. The equivalent ID-only vxReddit video route redirected on this check. |
+| TikTok | tt.embeds.now | Both 7354154112285527339 and 7340835370520759595 returned video metadata on the handle-free /v/ route. TnkTok accepted the author path but returned 404 for that ID-only form. Opaque share codes stay native. |
+| X | fxtwitter.com | The /i/status/ routes for 20 and 266031293945503744 returned image and text metadata. The first photo selection also returned an image. The tested vxTwitter responses had no usable card metadata. |
+
+These results apply to the sampled posts. The Worker never tries a second service. The original link remains visible even if a preview fails. The older catalogue and 2.x evidence below describe historical behaviour.
+
+## Provider retirement — 30 December 2026
 
 Version 3.0.0 disables all third-party preview providers in production. The operator selected manual cleaning with Telegram previews for original destinations. No provider is selected, probed or used as a fallback. Previous preferences are dormant. An unsupported URL gets no preview request. A missing Telegram preview leaves the official link available.
 

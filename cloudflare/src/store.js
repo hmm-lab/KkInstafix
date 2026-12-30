@@ -1,4 +1,6 @@
 import {PROVIDERS} from './config.js';
+// No legacy preference, group default or ordinary /optin grants this permission.
+const EMBED_CONSENT='external_previews_v1';
 export const DEFAULTS = Object.freeze({enabled:1,sender_mode:'first_name',dedup_window:60,
   rate_limit:5,rate_window:30,ignore_forwards:1,provider_fallback:1,caption_style:'reply',text_spam:0});
 export const SETTING_BOUNDS = Object.freeze({dedup_window:[5,3600],rate_limit:[1,100],rate_window:[5,3600]});
@@ -51,7 +53,26 @@ export class Store {
   }
   async choose(chat,platform,provider) {await this.stmt('INSERT OR REPLACE INTO provider_settings VALUES(?,?,?)',chat,platform,provider).run();}
   async override(chat,platform,enabled) {await this.stmt('INSERT OR REPLACE INTO platform_overrides VALUES(?,?,?)',chat,platform,enabled).run();}
-  async opt(chat,user,value) {await this.stmt(value?'INSERT OR IGNORE INTO optout_users VALUES(?,?)':'DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user).run();}
+  revokeEmbeds(chat,user) {
+    return this.stmt('DELETE FROM user_settings WHERE user_id=? AND chat_id=? AND key=?',user,chat,EMBED_CONSENT);
+  }
+  async opt(chat,user,value) {
+    if(value)await this.db.batch([this.stmt('INSERT OR IGNORE INTO optout_users VALUES(?,?)',chat,user),this.revokeEmbeds(chat,user)]);
+    else await this.stmt('DELETE FROM optout_users WHERE chat_id=? AND user_id=?',chat,user).run();
+  }
+  async enableEmbeds(chat,user,stamp) {
+    const row=await this.stmt('INSERT OR REPLACE INTO user_settings(user_id,chat_id,key,value) SELECT ?,?,?,? '+
+      'WHERE NOT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?) RETURNING key',
+      user,chat,EMBED_CONSENT,String(stamp),chat,user).first();
+    return !!row;
+  }
+  async embedsEnabled(chat,user,stamp) {
+    const row=await this.stmt('SELECT value FROM user_settings WHERE user_id=? AND chat_id=? AND key=? '+
+      'AND NOT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)',
+      user,chat,EMBED_CONSENT,chat,user).first();
+    // A delayed update from before consent must keep its native preview.
+    return !!row&&/^[1-9]\d{9}$/.test(row.value)&&Number.isSafeInteger(stamp)&&stamp>=Number(row.value);
+  }
   async claimAutomatic(id,now,chat,user) {
     // Atomically mark ignored posts complete so a replay after /optin stays silent.
     const row=await this.stmt(`INSERT INTO deliveries VALUES(?,CASE WHEN

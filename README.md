@@ -2,7 +2,7 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.1.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. It leaves the original message in place.
+KkInstafix **3.2.0** automatically cleans public post links in two approved Telegram groups. Paste a supported link and the bot replies in the same conversation. It leaves the original message in place.
 
 ## How to use it
 
@@ -11,13 +11,27 @@ Paste up to eight public post links in a message or caption. The bot replies onc
 The reply contains links to the original sites. The bot removes tracking parameters and keeps supported details such as timestamps and Instagram carousel positions. Telegram decides whether to render a preview of the first link. Some posts show only a link or a still image.
 
 - Use public links you have permission to share. The bot does not check the visibility or ownership of a post.
-- Send `/optout` in the group to stop automatic replies to your posts there. Send `/optin` to resume. Your preference does not affect anyone else or change what you see from others.
+- Send `/optout` in the group to stop automatic replies to your posts there and clear any external preview permission. Send `/optin` to resume with native previews. Your preference does not affect anyone else or change what you see from others.
 - You can still send `/clean` followed by a public link or reply to your own plain link with `/clean`. This works even after opting out. If necessary, address the command to the bot with `/clean@YourBotName`.
 - Full post links work best. The bot recognises selected official TikTok and Reddit share links without opening them. It never follows redirects.
 - Use `/privacy` for the [privacy notice](https://kkinstafix.legend-mysterio.workers.dev/privacy). For copyright or deletion requests, use `/report` for instructions and message a group admin privately.
-- To clear your opt-outs and previous personal records, send `/deleteme` to the bot privately and confirm there. Automatic replies will resume. Telegram history and copies held by others are separate.
+- To clear your opt-outs, external preview permissions and previous personal records, send `/deleteme` to the bot privately and confirm there. Automatic replies will resume with native previews. Telegram history and copies held by others are separate.
 
-The production Worker has no automatic reposts, external preview providers, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
+## Optional richer previews
+
+Telegram uses the original site by default. Send `/embeds` to check your setting and read the disclosure. Send `/embeds on` once in each group where you want third-party previews for your own public posts. Send `/embeds off` to revert. Everyone in the group can see a preview. Use `/clean` for a single native reply at any time.
+
+| First link in the reply | Optional preview service |
+| --- | --- |
+| Instagram post or Reel | FxInstagram |
+| Reddit post or gallery with a post ID | Embeds.now |
+| TikTok video with a post ID | Embeds.now |
+| X or Twitter post | FxTwitter |
+| YouTube, unresolved share codes and other links | Original site |
+
+Telegram can request a card using a URL containing the public post ID and optional media position. Providers may log requests or cache content. The bot omits Telegram identities, surrounding text, author handles, titles and trackers from the preview URL. Share only public posts you are entitled to share. The bot cannot verify visibility or guarantee playback.
+
+The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
 See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 
