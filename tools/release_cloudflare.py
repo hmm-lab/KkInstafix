@@ -37,10 +37,14 @@ class Client:
         self.legacy_admin = legacy_admin or admin
         self.opener = build_opener(NoRedirects())
 
-    def request(self, method, path, body=None, content_type='application/json', public=False, legacy=False):
+    def request(self, method, path, body=None, content_type='application/json', public=False, legacy=False, *, proof=None):
         endpoint = self.config['url'] + path if public else 'https://api.cloudflare.com/client/v4' + path
         credential = (self.legacy_admin if legacy else self.admin) if public else self.token
         headers = {'Content-Type': content_type, 'User-Agent': 'KkInstafix-release'}
+        if proof is not None:
+            if not public or path != '/admin/release-test' or method != 'POST':
+                raise ReleaseError('Invalid release check target')
+            credential = proof
         if not public or method != 'GET':
             headers['Authorization'] = 'Bearer ' + credential
         if body is not None and not isinstance(body, bytes):
@@ -238,18 +242,36 @@ def telegram_check(client, candidate, build, timeout):
     raise ReleaseError('The expected build did not confirm a Telegram webhook update')
 
 
-def staging_drill(client, candidate, build, drill, timeout):
-    print('In the approved staging release group send /clean with a public post URL. '
-          'Verify the cleaned link while waiting for scheduled cleanup.', flush=True)
+def automatic_check(client, candidate, build, drill):
+    check_ownership(client, candidate)
+    if not re.fullmatch(r'[a-f0-9]{40,64}', build):
+        raise ReleaseError('Invalid release check build')
+    proof = secrets.token_hex(32)
+    digest = sha256(proof.encode()).hexdigest()
+    client.query("INSERT INTO release_checks VALUES "
+                 f"('verify-release:{digest}', '{build}', unixepoch())")
+    # Never replay an ambiguous request. A failed check rolls back the owned deployment.
+    receipt = client.request('POST', '/admin/release-test', {}, public=True, proof=proof)
+    if receipt != {'ok': True, 'build': build, 'mode': 'staging' if drill else 'silent'}:
+        raise ReleaseError('Automatic Telegram check failed')
+    check_ownership(client, candidate)
+    return receipt['mode']
+
+
+def staging_drill(client, candidate, build, drill, timeout, check='clean'):
+    if check == 'clean':
+        print('In the approved staging release group send /clean with a public post URL.', flush=True)
+    elif check != 'tested':
+        raise ReleaseError('Invalid staging verification mode')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         check_ownership(client, candidate)
         [rows] = client.query(
             f"SELECT nonce, ts FROM release_checks WHERE build='{build}' "
-            f"AND nonce IN ('clean:{drill}', 'cron:{drill}')"
+            f"AND nonce IN ('{check}:{drill}', 'cron:{drill}')"
         )
-        if len(rows) == 2:
-            return {row['nonce'].split(':')[0]: row['ts'] for row in rows}
+        if {row['nonce'] for row in rows} == {f'{check}:{drill}', f'cron:{drill}'}:
+            return {('clean' if row['nonce'].startswith(check + ':') else 'cron'): row['ts'] for row in rows}
         time.sleep(15)
     raise ReleaseError('Staging did not confirm link cleaning and scheduled work')
 
@@ -267,7 +289,7 @@ def preflight(client, schema, migrations):
     return before, old_health, keep_setup, plan
 
 
-def deploy(client, bundle, version, build, schema, migrations, artifact, canary_timeout, *, drill_timeout=None):
+def deploy(client, bundle, version, build, schema, migrations, artifact, canary_timeout, *, drill_timeout=None, manual=False):
     before, old_health, keep_setup, _ = preflight(client, schema, migrations)
     drill = secrets.token_hex(16) if drill_timeout is not None else None
     state = {'previous': before, 'previous_version': old_health['version'], 'previous_build': old_health.get('build')}
@@ -289,9 +311,14 @@ def deploy(client, bundle, version, build, schema, migrations, artifact, canary_
     try:
         result = verify_deployment(client, candidate, version, build)
         client.check_settings()
-        telegram_check(client, candidate, build, canary_timeout)
+        if manual:
+            telegram_check(client, candidate, build, canary_timeout)
+            result['telegram_check'] = 'manual'
+        else:
+            result['telegram_check'] = automatic_check(client, candidate, build, drill)
         if drill:
-            result['staging_checks'] = staging_drill(client, candidate, build, drill, drill_timeout)
+            result['staging_checks'] = staging_drill(client, candidate, build, drill, drill_timeout,
+                                                     'clean' if manual else 'tested')
         check_ownership(client, candidate)
     except ReleaseError:
         # Ownership is rechecked by rollback before it sends any write.
@@ -314,6 +341,7 @@ def main():
     parser.add_argument('--artifact', type=Path, default=Path('release-rollback.json'))
     parser.add_argument('--target', choices=('production', 'staging'), default='production')
     parser.add_argument('--build', default=os.environ.get('GITHUB_SHA'))
+    parser.add_argument('--manual-telegram', action='store_true', help='Require human Telegram messages for troubleshooting')
     parser.add_argument('--canary-timeout', type=int, default=360)
     parser.add_argument('--staging-drill-timeout', type=int, help='Require live link cleaning, cron and rollback on staging')
     args = parser.parse_args()
@@ -354,7 +382,7 @@ def main():
         print(json.dumps({'deployment': deployment, 'migration_plan': plan}), flush=True)
     else:
         deploy(client, bundle, version, build, schema, migrations,
-               args.artifact, args.canary_timeout, drill_timeout=args.staging_drill_timeout)
+               args.artifact, args.canary_timeout, drill_timeout=args.staging_drill_timeout, manual=args.manual_telegram)
 
 
 if __name__ == '__main__':

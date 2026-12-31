@@ -1,3 +1,4 @@
+import {releaseTest} from './release-test.js';
 import {InvocationBudget,BudgetedDB,BudgetError} from './budget.js';
 import {JsonCache} from './cache.js';
 import {VERSION} from './version.js';
@@ -207,7 +208,7 @@ export function createWorker(archive) {
           if (!token || !env.WEBHOOK_SECRET || !await matchesSecret(token, await hash(env.WEBHOOK_SECRET))) {
             return json({error:'Forbidden'},403);
           }
-        } else if(!archive&&pathname==='/admin/check-delivery') {
+        } else if(!archive&&['/admin/check-delivery','/admin/release-test'].includes(pathname)) {
           const nonce=/^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('Authorization')??'')?.[1];
           if(!nonce)return json({error:'Forbidden'},403);
           deliveryProof=await hash(nonce);
@@ -251,6 +252,12 @@ export function createWorker(archive) {
         }
       }
       try {
+        if(deliveryProof&&pathname==='/admin/release-test') {
+          try {
+            const result=await releaseTest(new Store(db),env,now(),deliveryProof,budget);
+            return result?json(result):json({error:'Forbidden'},403);
+          } catch {return json({error:'Release check failed'},502);}
+        }
         if(deliveryProof) {
           const ok=await checkDelivery(new Store(db),{...env,REQUEST_FETCH:budget.network(telegramOnly)},now(),deliveryProof);
           if(!ok)return json({error:'Forbidden'},403);
