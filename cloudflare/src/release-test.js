@@ -17,7 +17,7 @@ const fixtures=[
     previews:['https://fxtwitter.com/i/status/2122864712539132270'],metadataOnly:true},
 ];
 
-async function render(env,chat,me,manual,fixture) {
+async function render(env,chat,me,manual,fixture,report) {
   const official=fixture.post;
   const expectedPreviews=manual?[official]:fixture.previews;
   const msg={message_id:1,date:Math.floor(Date.now()/1000),chat:{id:chat,type:'supergroup'},
@@ -32,10 +32,12 @@ async function render(env,chat,me,manual,fixture) {
     if(target!==chat||reply)throw Error('destination');
     reply={text,entities:options.entities,link_preview_options:options.link_preview_options};
   }},env,ctx);
-  if(ctx.previewCheck)throw Error('metadata');
+  if(ctx.previewCheck) {if(report)report.diagnostic=ctx.previewCheck;throw Error('metadata');}
   const card=reply?.link_preview_options;
   if(!card||card.is_disabled!==false||!expectedPreviews.includes(card.url)||
-      (!manual&&(!card.show_above_text||!card.prefer_large_media)))throw Error('preview');
+      (!manual&&(!card.show_above_text||!card.prefer_large_media))) {
+    if(report)report.diagnostic=ctx.deliveryState??'unexpected_card';throw Error('preview');
+  }
   if(manual?reply.text!==official:!creditMatches(reply,me,official))throw Error('label');
   return reply;
 }
@@ -126,13 +128,19 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     if(!claimed)throw Error('already tested');
     const report={};
     try {
-      const testEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
+      const net=budget.network(privacyNetwork);
+      const testEnv={...env,REQUEST_FETCH:async(url,init)=>{
+        const entry={method:init.method};
+        (report.network??=[]).push(entry);
+        try {const response=await net(url,init);entry.status=response.status;return response;}
+        catch(error){entry.status='unconfirmed';throw error;}
+      }};
       for(const fixture of fixtures) {
         for(const key of Object.keys(report))delete report[key];
         report.platform=fixture.name;
         report.step='render';
-        const clean=await render(testEnv,chat,me,true,fixture);
-        const automatic=await render(testEnv,chat,me,false,fixture);
+        const clean=await render(testEnv,chat,me,true,fixture,report);
+        const automatic=await render(testEnv,chat,me,false,fixture,report);
         if(!fixture.metadataOnly)await testMessages(tg,chat,me,clean,automatic,report);
       }
     }
