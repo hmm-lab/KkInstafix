@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.3] - 2026-12-31
+
+### Fixed
+
+- Keep the original when Telegram accepts an automatic reply but explicitly disables its preview. Do not send a duplicate.
+- After an explicit rich-preview rejection, use the resolved Instagram post for a native preview, retaining the cleaned share link under the compact label.
+- Distinguish unresolved, rejected and disabled previews in the existing delivery state without storing message content.
+
 - Check the Telegram bot identity against the selected database and reject invalid automatic group settings during managed releases. Existing bot replies and group access stay unchanged.
 
 ## [3.4.2] - 2026-12-30

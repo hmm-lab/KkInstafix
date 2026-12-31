@@ -1,4 +1,8 @@
-# Optional previews in 3.2.0 — 30 December 2026
+# Instagram share fallback in 3.4.3 — 31 December 2026
+
+No changes to providers or request limits. Offline tests reproduce Telegram rejecting a rich preview after an Instagram share code resolved. The native fallback now uses the validated post path and optional carousel index on Instagram. The label retains the cleaned share link. A second test reproduces a reply explicitly marked preview-disabled and verifies the bot keeps the original without resending. These fixtures do not establish playback in Telegram. See the [Telegram link preview options](https://core.telegram.org/bots/api#linkpreviewoptions).
+
+## Optional previews in 3.2.0 — 30 December 2026
 
 The production Worker sends the cleaned original URL as text. For members who opt in, it supplies a separate preview URL to Telegram when the first link qualifies. It does not open that URL, probe providers on a schedule, resolve share codes or copy files. The `/clean` command always uses the original site.
 

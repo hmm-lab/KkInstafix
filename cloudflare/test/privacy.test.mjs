@@ -444,6 +444,21 @@ test('uncertain, mismatched and edited reply receipts cannot trigger deletion',a
     assert.deepEqual((await deliver(source,{sendError})).methods,['sendMessage']);
 });
 
+test('a successful reply explicitly marked preview-disabled keeps the original without resending',async()=>{
+  const raw='https://www.instagram.com/reel/C6bfaFzIqqR/';
+  const {methods,state,body}=await deliver(msg(raw),{
+    change:sent=>({...sent,link_preview_options:{is_disabled:true}})});
+  assert.deepEqual(methods,['sendMessage']);
+  assertCompact(calls[0].data,[raw]);
+  assert.equal(state,'preview_disabled');
+  assert.equal((await (await hook(body)).json()).duplicate,true);
+  assert.equal(calls.length,1);
+  for(const options of [undefined,{}, {is_disabled:false,show_above_text:true}]) {
+    const sent=await deliver(msg(raw),{change:message=>({...message,link_preview_options:options})});
+    assert.deepEqual(sent.methods,['sendMessage','deleteMessage']);
+  }
+});
+
 test('a failed delete never duplicates a reply or retries deletion on webhook replay',async()=>{
   for(const deleteError of ['forbidden','timeout']) {
     const {methods,state,body}=await deliver(msg('https://x.com/name/status/123'),{deleteError});
@@ -480,7 +495,7 @@ test('when rich and native previews are both rejected, send the official link on
   assert.match(calls[2].data.text,/Preview unavailable/);
   assertCompact(calls[2].data,[raw]);
   assert.ok(calls[2].data.text.startsWith('Open on Instagram'));
-  assert.equal(state,'done');
+  assert.equal(state,'preview_rejected');
   assert.equal((await (await hook(body)).json()).duplicate,true);
   assert.equal(calls.length,3);
 
@@ -523,6 +538,33 @@ test('Instagram share codes are resolved with one header-only request and the of
   } finally {shareResponse=undefined;}
 });
 
+test('rejected share previews use the resolved Instagram post for the native card only',async()=>{
+  const raw='https://instagram.com/share/CodeAa-01';
+  const rejected='Bad Request: WEBPAGE_CURL_FAILED';
+  try {
+    for(const [location,path] of [
+      ['/reel/ReelSample9/?igsh=drop','/reel/ReelSample9/'],
+      ['https://www.instagram.com/some.author/p/SamplePost7/?img_index=2&utm_source=drop','/p/SamplePost7/?img_index=2']
+    ]) {
+      shareResponse=()=>new Response(null,{status:302,headers:{Location:location}});
+      const {methods,state,body}=await deliver(msg(raw),{sendError:rejected});
+      assert.deepEqual(methods,['HEAD','sendMessage','sendMessage']);
+      assert.equal(calls[1].data.link_preview_options.url,'https://fxinstagram.com'+path);
+      assert.equal(calls[2].data.link_preview_options.url,'https://www.instagram.com'+path);
+      assert.equal(calls[2].data.link_preview_options.show_above_text,true);
+      assertCompact(calls[2].data,[raw]);
+      assert.equal(state,'rich_rejected');
+      assert.equal((await (await hook(body)).json()).duplicate,true);
+      assert.equal(calls.length,3);
+    }
+    const fallback=await deliver(msg(raw),{sendError:[rejected,rejected]});
+    assert.deepEqual(fallback.methods,['HEAD','sendMessage','sendMessage','sendMessage']);
+    assert.equal(fallback.state,'preview_rejected');
+    assertCompact(calls[3].data,[raw]);
+    assert.equal(calls[3].data.link_preview_options.is_disabled,true);
+  } finally {shareResponse=undefined;}
+});
+
 test('unresolved, denied or unsafe Instagram share redirects fall back without deleting the original',async()=>{
   const raw='https://instagram.com/share/CodeAa-01';
   const candidates=[
@@ -543,12 +585,12 @@ test('unresolved, denied or unsafe Instagram share redirects fall back without d
       assert.deepEqual(methods,['HEAD','sendMessage']);
       assertCompact(calls[1].data,[raw]);
       assert.equal(calls[1].data.link_preview_options.url,raw);
-      assert.equal(state,'done');
+      assert.equal(state,'preview_unresolved');
     }
     assert.equal(await resolveInstagramShare(raw,()=>{throw Error('timeout');}),null);
     shareResponse=()=>new Response(null,{status:302,headers:{Location:'/reel/ReelSample9/'}});
     assert.deepEqual((await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'})).methods,['HEAD','sendMessage','sendMessage']);
-    assert.equal(calls[2].data.link_preview_options.url,raw);
+    assert.equal(calls[2].data.link_preview_options.url,'https://www.instagram.com/reel/ReelSample9/');
   } finally {shareResponse=undefined;}
 });
 
