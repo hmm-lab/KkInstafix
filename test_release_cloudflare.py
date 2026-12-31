@@ -261,6 +261,21 @@ def test_staging_artifact_records_checks_digest_and_verified_rollback(tmp_path, 
     assert json.loads(path.read_text())['verification'] == result
 
 
+def test_only_release_proof_requests_get_extended_timeout(monkeypatch):
+    from unittest.mock import MagicMock
+    client = release.Client('api-key', 'admin-key', CONFIG)
+    opener = MagicMock()
+    opener.open.return_value.__enter__.return_value.read.return_value = b'{"ok":true}'
+    monkeypatch.setattr(client, 'opener', opener)
+    assert client.request('GET', '/health', public=True) == {'ok': True}
+    assert opener.open.call_args.kwargs['timeout'] == 30
+    assert client.request('POST', '/admin/release-test', {}, public=True, proof='a'*64) == {'ok': True}
+    assert opener.open.call_args.kwargs['timeout'] == 90
+    with pytest.raises(release.ReleaseError, match='Invalid release check target'):
+        client.request('POST', '/wrong', {}, public=True, proof='a'*64)
+    assert opener.open.call_count == 2
+
+
 def test_inherited_bindings_checked_against_latest_upload(monkeypatch):
     client = release.Client('api-key', 'admin-key', CONFIG)
     bindings = [{'name': name, 'type': 'secret_text'} for name in release.REQUIRED_SECRETS | {'SETUP_HASH'}]

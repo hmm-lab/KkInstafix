@@ -566,3 +566,63 @@ the local Worker fetched the second clip through Embeds.now. The signed
 file matched the stored bytes. Telegram delivery was simulated. The mixed
 results support keeping vxReddit first and using the direct MP4 only for
 confirmed videos. The preview catalogue and scheduled checks are unchanged.
+
+## 31 December 2026 — Facebook share Reel regression
+
+The reported `/share/r/1EhbtyNJnP/` returned HTTP 302 pointing directly to
+`/reel/2727954357720978/` with tracking parameters. Metadata-only HTML probes
+with Telegram's crawler user agent returned HTTP 200 from both
+`fb.embeds.now/reel/2727954357720978/` and
+`facecot.com/reel/2727954357720978/`, with video, image and title metadata.
+Both providers also returned video and image metadata for the earlier public
+Reel `1134423309335584`. Facebed returned video but no image metadata on both.
+Use the existing Embeds.now family for numeric Facebook Reels. No media bytes
+were downloaded during this check; metadata is not proof of client playback.
+The Worker sends at most one official header-only request for the first eligible
+Facebook share, never follows the redirect, and makes no provider requests.
+Other share destinations remain native; no storage or paid services are added.
+Rollback: restore the verified 3.4.5 Worker.
+
+### Instagram Reel metadata fallback (31 December 2026)
+
+The reported Reel `Dhh7nWQIiGi` returned a timeout then HTTP 502 from
+FxInstagram. mBedFX and ig.embeds.now returned matching canonical post
+metadata with cover image only. mBedFX explicitly reported age-restriction
+and the sign-in requirement; Instagramfix reported login restriction,
+and zzinstagram returned an error. The earlier `Dgp27zQpqFh` sample likewise
+returned HTTP 404 from FxInstagram and cover-only metadata from mBedFX.
+The public control `DgrnhZuxR28` returned matching video metadata from
+both FxInstagram and mBedFX; a missing-post control returned no usable card.
+Metadata-only HTML requests used the Telegram crawler user agent; no
+advertised media URLs were fetched. Keep FxInstagram as primary and try
+mBedFX for a missing canonical Reel card only. Do not retry an explicit
+access restriction without a cover. Both requests are limited to 2.5
+seconds and a 32 KiB inspection window; do not follow redirects, store
+metadata, download media or bypass sign-in. Native fallback retains the
+original if neither card is usable. Metadata is not a guarantee of
+Telegram playback or card rendering.
+
+### TikTok short shares and Facebook Watch/video routes (31 December 2026)
+
+- The previously verified TikTok short code `ZGdX34HQg` returned a direct
+  HTTP 301 to the same numeric video ID `7708770474159033608` from all
+  three official share forms (vm, vt and the main /t/ route). The expired
+  control `ZNew2Xa1j` redirected to the homepage and is not promoted.
+  `tt.embeds.now/v/7708770474159033608.html` and the earlier video control
+  `7354154112285527339` both returned HTTP 200 with video, cover and
+  matching canonical post metadata. One header-only check per eligible
+  short link is sufficient.
+- Facebook Watch `1664876787784263` returned HTTP 302 to the named
+  profile-video route with the identical ID. `fb.embeds.now/watch/?v=1664876787784263`
+  and Facecot's matching Watch path returned HTTP 200, video and image
+  metadata. The bare `/videos/<ID>/` variation did not return usable
+  metadata from Embeds.now. Use its ID-only Watch query for Watch and
+  named video paths rather than forwarding the author handle.
+- Reddit's public opaque share examples from r/space and r/videos
+  returned HTTP 403 to the official header probe. This is inconclusive,
+  so keep their native routing instead of adding unreliable lookups or
+  sending opaque codes to a preview service.
+
+Checks read only HTTP redirect headers or bounded HTML metadata; no
+advertised video, image or audio URLs were fetched. No provider defaults
+changed, no new storage was introduced and no client playback is claimed.

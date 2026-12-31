@@ -2,20 +2,20 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.4.5** automatically cleans public post links in approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
+KkInstafix **3.4.6** automatically cleans public post links in approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
 
 ## How to use it
 
-**Only new messages made entirely of supported links can be removed.** The bot keeps messages with other text, unsupported links, captions or media. It also keeps the original if Telegram explicitly reports a disabled preview or cannot confirm the exact replacement and unchanged source. Removal is permanent. There is no stored copy or undo command. Use `/clean` for a manual reply that leaves the original intact, or send `/optout` before sharing.
+**Only new messages made entirely of supported links can be removed.** The bot keeps messages with other text, unsupported links, captions or media. It also keeps the original if Telegram explicitly reports a disabled preview, returns a different preview URL, or cannot confirm the exact replacement and unchanged source. Removal is permanent. There is no stored copy or undo command. Use `/clean` for a manual reply that leaves the original intact, or send `/optout` before sharing.
 
-Paste up to eight public post links in a message or caption. The bot replies once with the cleaned links, omitting the surrounding conversation. Instagram, Reddit, TikTok, X and YouTube are supported. It ignores other conversations, forwarded messages, hidden links, spoilers, code, edits and posts where previews are disabled.
+Paste up to eight public post links in a message or caption. The bot replies once with the cleaned links, omitting the surrounding conversation. Instagram, Facebook, Reddit, TikTok, X and YouTube are supported. It ignores other conversations, forwarded messages, hidden links, spoilers, code, edits and posts where previews are disabled.
 
-Automatic Instagram replies show *Shared by @username* below the preview. Tap the Telegram sender’s name to open the cleaned Instagram link. If the sender has no username, the bot uses their first name when available. If attribution is hidden or no suitable name is available, it shows “Open on Instagram”. Other sites keep their compact labels. `/clean` still returns copyable URLs for manual use. The bot removes tracking parameters and keeps supported details such as timestamps and Instagram carousel positions. Telegram decides whether to render a preview of the first link. Some posts show only a link or a still image, particularly private, age-restricted or login-only content. Open the official link in the original app if a card is unavailable.
+Automatic single-link replies show *Shared by @username* below the preview, including Reddit and Facebook. Tap the Telegram sender’s name to open the cleaned official link. If the sender has no username, the bot uses their first name when available. If attribution is hidden or no suitable name is available, it shows “Open on” with the platform name. Multi-link replies keep the existing distinct labels and Instagram attribution. `/clean` still returns copyable URLs for manual use. The bot removes tracking parameters and keeps supported details such as timestamps and Instagram carousel positions. Telegram decides whether to render a preview of the first link. Some posts show only a link or a still image, particularly private, age-restricted or login-only content. Open the official link in the original app if a card is unavailable.
 
 - Use public links you have permission to share. The bot does not check the visibility or ownership of a post.
 - Send `/optout` in the group to stop automatic replies to your posts there and turn external previews off. Send `/optin` to resume with native previews. Your preference does not affect anyone else or change what you see from others.
 - You can still send `/clean` followed by a public link or reply to your own plain link with `/clean`. This works even after opting out. If necessary, address the command to the bot with `/clean@YourBotName`.
-- Full post links work best. When using third-party previews, the bot checks one Instagram share URL redirect header to identify the post. It never follows redirects or downloads media. TikTok and Reddit share links are recognised without opening them.
+- Full post links work best. When using third-party previews, the bot checks one Instagram, Facebook or TikTok share URL redirect header to identify the post. It never follows redirects or downloads media. Reddit short share codes remain native; direct Reddit post IDs need no lookup.
 - Use `/privacy` for the [privacy notice](https://kkinstafix.legend-mysterio.workers.dev/privacy). For copyright or deletion requests, use `/report` for instructions and message a group admin privately.
 - To clear your opt-outs, external preview choices and previous personal records, send `/deleteme` to the bot privately and confirm there. Automatic replies will resume with the current default (external previews for supported posts). Telegram history and copies held by others are separate.
 
@@ -25,17 +25,21 @@ Telegram uses third-party previews by default for supported public links. Send `
 
 | First link in the reply | Default preview service |
 | --- | --- |
-| Instagram post, Reel or resolvable share link | FxInstagram |
+| Instagram post or resolvable share link | FxInstagram |
+| Instagram Reel | FxInstagram, then mBedFX if the first preview is unavailable |
 | Reddit post or gallery with a post ID | Embeds.now |
-| TikTok video with a post ID | Embeds.now |
+| Facebook Reel, Watch video or share resolving directly to a supported video | Embeds.now |
+| TikTok video with a post ID or resolvable short share | Embeds.now |
 | X or Twitter post | FxTwitter |
 | YouTube, unresolved share codes and other links | Original site |
 
 Group admins should notify members of the default and how to disable it before sharing further posts. Telegram can request a card using a URL containing the public post ID and optional media position. Providers may log requests or cache content. The bot omits Telegram identities, surrounding text, author handles, titles and trackers from the preview URL. Share only public posts you are entitled to share. The bot cannot verify visibility or guarantee playback.
 
-If Instagram cannot resolve a share code, the bot keeps the original and asks Telegram to preview the official share link. If the code resolved and Telegram rejects the rich preview, the bot uses the direct Instagram post for the native preview and keeps the original. The compact label still opens the cleaned link you shared. If Telegram explicitly rejects a native preview, the bot sends the official link without a card, explains that the preview is unavailable when space permits, and keeps the original. It does not retry uncertain or successful sends. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
+For a simple Instagram Reel, the bot reads up to 32 KiB of public preview HTML per provider before replying. FxInstagram stays first; mBedFX is tried only when the first card is unavailable. The bot does not fetch media, follow provider redirects or bypass a reported access restriction. An age-restricted cover-only card may be shown, but playback requires the original app. If neither provider returns matching usable metadata, the bot tries the native preview and retains the original.
 
-Routine release checks run automatically. The staging bot sends two quiet messages in its dedicated test group and removes its own test messages. Production checks send nothing. A successful check confirms the reply format, Instagram destination and preview position. Video playback still depends on Telegram and the post. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
+If Instagram, Facebook or TikTok cannot resolve a share code, the bot keeps the original and asks Telegram to preview the official share link. If the code resolved and Telegram rejects the rich preview, the bot uses the direct official post for the native preview and keeps the original. The compact label still opens the cleaned link you shared. If Telegram explicitly rejects a native preview, the bot sends the official link without a card, explains that the preview is unavailable when space permits, and keeps the original. It does not retry uncertain or successful sends. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
+
+Routine release checks run automatically. The staging bot sends three pairs of quiet messages (Instagram, Facebook and TikTok) in its dedicated test group and removes its own test messages. Production checks send nothing. A successful check confirms the fixed Instagram Reel metadata, reply format, official destinations and preview positions. Video playback still depends on Telegram and the post. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 
 <details>
 <summary>Archived 2.x behaviour and Python reference. Do not follow these instructions for 3.x.</summary>

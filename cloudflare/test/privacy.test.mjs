@@ -3,23 +3,34 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
-import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare} from '../src/privacy.js';
+import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare,resolveFacebookShare,resolveTikTokShare,matchesPreviewUrl} from '../src/privacy.js';
+import {instagramMetadataPath,selectInstagramCard} from '../src/instagram-card.js';
 import {richPreview} from '../src/embeds.js';
 import {VERSION} from '../src/version.js';
 
-const origin='https://bot.example',secret='webhook-secret-test',calls=[];
+const origin='https://bot.example',secret='webhook-secret-test',calls=[],cardCalls=[];
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const bundle=new URL('../dist/worker.js',import.meta.url);
-let nextError,replyReceipt,deleteFailure,shareResponse;
+let nextError,replyReceipt,deleteFailure,shareResponse,cardResponse;
 const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundle.pathname,
   d1Databases:{DB:'privacy-test'},r2Buckets:{MEDIA_BUCKET:'must-stay-unused'},compatibilityDate:'2026-08-06',
   bindings:{ALLOWED_CHAT_IDS:'-101,-102',CONFIG_KEY:'ab'.repeat(32),SETUP_HASH:digest('setup'),RELEASE_BUILD:'b'.repeat(40),
     ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-101',RELEASE_DRILL:'a'.repeat(32),WEBHOOK_SECRET:secret,WEBHOOK_URL:origin+'/webhook'},
   outboundService:async request=>{
     const url=new URL(request.url),method=url.pathname.split('/').at(-1);
+    if(request.method==='GET') {
+      cardCalls.push(url.href);
+      const code=instagramMetadataPath(url.href);
+      assert.ok(code);
+      assert.equal(request.headers.get('authorization'),null);
+      assert.equal(request.headers.get('cookie'),null);
+      assert.equal(request.headers.get('referer'),null);
+      assert.equal(request.headers.get('accept'),'text/html');
+      return cardResponse?cardResponse(url,code):cardHtml(code);
+    }
     if(request.method==='HEAD') {
       calls.push({host:url.hostname,method:'HEAD',url:url.href});
-      assert.equal(url.hostname,'www.instagram.com');
+      assert.ok(['www.instagram.com','www.facebook.com','vm.tiktok.com','vt.tiktok.com','www.tiktok.com'].includes(url.hostname));
       assert.equal(url.search,'');
       assert.equal(url.hash,'');
       assert.equal(request.headers.get('authorization'),null);
@@ -47,19 +58,33 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
       method==='sendMessage'?{message_id:128}:true;
     return Response.json({ok:true,result});
   }});
+function cardHtml(code,{cover=false,restricted=false,wrong=false}={}) {
+  const canonical='https://www.instagram.com/reel/'+(wrong?'DifferentCode9':code)+'/';
+  return new Response('<html><head><meta property="og:url" content="'+canonical+'">'+
+    '<meta property="og:title" content="Public Reel">'+
+    (restricted?'<meta name="og:description" content="🔞 Age-restricted on Instagram. Sign-in required to watch, so this is only its cover.">':'')+
+    (cover?'<meta content="https://example.com/cover.jpg" property="og:image">':'<meta property="og:video" content="https://example.com/video.mp4">')+
+    '</head><body></body></html>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
+}
 const send=(path,payload,headers={})=>mf.dispatchFetch(origin+path,{method:'POST',
   headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});
 let db,seq=0;
 const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{id:45,is_bot:false,username:"TestSender",first_name:"Sam"},
   chat:{type:chat<0?'supergroup':'private',id:chat},...extra});
 const hook=body=>send('/webhook',body,{'X-Telegram-Bot-Api-Secret-Token':secret});
-async function update(message,fields={}) {
-  calls.length=0;
+async function update(message,fields={},expectHeader=false) {
+  calls.length=0;cardCalls.length=0;
   const r=await hook({update_id:++seq,message,...fields});
   assert.equal(r.status,200);
-  assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
-  assert.ok(calls.length<=1);
-  return calls[0]?.data;
+  if(expectHeader) {
+    assert.deepEqual(calls.map(c=>c.method),['HEAD','sendMessage']);
+    assert.equal(calls[0].host,'vm.tiktok.com');
+    assert.equal(calls[1].host,'api.telegram.org');
+  } else {
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
+    assert.ok(calls.length<=1);
+  }
+  return calls.at(-1)?.data;
 }
 function assertCompact(data,urls) {
   assert.doesNotMatch(data.text,/https?:\/\//);
@@ -84,13 +109,13 @@ after(()=>mf.dispose());
 
 test('deployed bundle excludes media senders, rejects saved URLs even with R2 and exposes no chat IDs',async()=>{
   const text=await readFile(bundle,'utf8');
-  assert.doesNotMatch(text,/sendVideo|sendPhoto|sendMediaGroup|TelegramBot \(like TwitterBot\)|function instagramPost\(|function redditVideo\(/);
+  assert.doesNotMatch(text,/sendVideo|sendPhoto|sendMediaGroup|function instagramPost\(|function redditVideo\(/);
   const health=await (await mf.dispatchFetch(origin+'/health')).json();
   assert.equal(health.version,VERSION);
   assert.equal(health.mode,'automatic-official-links');
   assert.equal(health.approved_groups,2);
   assert.equal(health.saved_media,false);
-  assert.equal(health.provider_options,4);
+  assert.equal(health.provider_options,6);
   assert.equal(health.external_previews,'default-on');
   assert.equal(health.remove_original,'confirmed-link-only');
   assert.doesNotMatch(JSON.stringify(health),/-101|-102/);
@@ -148,7 +173,8 @@ test('pasting posts automatically returns official destinations and rich preview
   for(const [i,[url,query,keep]] of samples.entries()) {
     const chat=i%2?-101:-102;
     const message=msg('See this '+url+query+' today',chat,{message_thread_id:14});
-    const r=await update(message);
+    const short=url.startsWith('https://vm.tiktok.com/');
+    const r=await update(message,{},short);
     assertCompact(r,[url+keep]);
     assert.equal(r.chat_id,chat);
     assert.equal(r.message_thread_id,14);
@@ -156,7 +182,7 @@ test('pasting posts automatically returns official destinations and rich preview
     assert.equal(r.reply_parameters.allow_sending_without_reply,false);
     assert.deepEqual(r.link_preview_options,{is_disabled:false,url:richPreview(url+keep)?.url??url+keep,prefer_large_media:true,show_above_text:true});
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,short?2:1);
   }
   for(const table of ['chat_stats','rewritten_messages','message_originals','post_controls','post_operations',
     'rate_events','telegram_media_ids','recent_events','user_settings','optout_users'])assert.equal(await count(table),0,table);
@@ -282,6 +308,9 @@ test('the first eligible destination uses just a post ID and optional media posi
     ['https://www.tiktok.com/@SomeAccount/video/7354154112285527339?is_from_webapp=1','https://tt.embeds.now/v/7354154112285527339.html'],
     ['https://x.com/SomeAccount/status/266031293945503744/photo/1?s=20','https://fxtwitter.com/i/status/266031293945503744/photo/1'],
     ['https://twitter.com/i/web/status/20','https://fxtwitter.com/i/status/20'],
+    ['https://www.facebook.com/reel/2727954357720978/?mibextid=wwXIfr','https://fb.embeds.now/reel/2727954357720978/'],
+    ['https://www.facebook.com/watch/?v=1664876787784263&mibextid=tracking','https://fb.embeds.now/watch/?v=1664876787784263'],
+    ['https://www.facebook.com/SomeAccount/videos/1664876787784263/?fbclid=tracking','https://fb.embeds.now/watch/?v=1664876787784263'],
   ];
   const next='https://x.com/AnotherAuthor/status/123';
   for(const [raw,want] of cases) {
@@ -297,7 +326,7 @@ test('the first eligible destination uses just a post ID and optional media posi
   }
   for(const raw of ['https://youtu.be/Q1rA02?t=11','https://vm.tiktok.com/ZExample1/',
     'https://www.reddit.com/r/videos/s/Test12345','https://open.spotify.com/track/AbCd1']) {
-    const r=await update(msg(raw+' '+next,-102));
+    const r=await update(msg(raw+' '+next,-102),{},raw.startsWith('https://vm.tiktok.com/'));
     assert.equal(r.link_preview_options.url,raw);
   }
   for(const extra of [{entities:[{type:'spoiler'}]},{has_protected_content:true},{link_preview_options:{is_disabled:true}}])
@@ -359,7 +388,7 @@ test('only a confirmed preview rejection retries once using the official link',a
 // by Telegram. Other tests deliberately use a minimal receipt with no snapshot.
 async function deliver(source,{change,sendError,deleteError}={}) {
   const body={update_id:++seq,message:source};
-  calls.length=0;
+  calls.length=0;cardCalls.length=0;
   replyReceipt=data=>{
     const sent={message_id:128,chat:source.chat,from:{id:765,is_bot:true},text:data.text,
       message_thread_id:data.message_thread_id,entities:data.entities,reply_to_message:source};
@@ -370,7 +399,7 @@ async function deliver(source,{change,sendError,deleteError}={}) {
   try {
     const res=await hook(body);
     assert.equal(res.status,200);
-    assert.ok(calls.every(c=>c.host==='api.telegram.org'||(c.host==='www.instagram.com'&&c.method==='HEAD')));
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'||(['www.instagram.com','www.facebook.com','vm.tiktok.com','vt.tiktok.com','www.tiktok.com'].includes(c.host)&&c.method==='HEAD')));
     const state=await db.prepare('SELECT state FROM deliveries WHERE update_id=?').bind(seq).first();
     return {body,methods:calls.map(c=>c.method),state:state?.state};
   } finally {replyReceipt=undefined;nextError=undefined;deleteFailure=undefined;}
@@ -450,6 +479,36 @@ test('Instagram credits the Telegram sender and links only their name to the cle
   assert.equal(manual.entities,undefined);
 });
 
+test('all single-link platforms use the same sender credit, while keeping native destinations and attribution preferences',async()=>{
+  for(const [post,preview,platform] of [
+    ['https://www.reddit.com/r/videos/comments/abc123/title/','https://r.embeds.now/comments/abc123/','Reddit'],
+    ['https://www.facebook.com/reel/2727954357720978/','https://fb.embeds.now/reel/2727954357720978/','Facebook'],
+    ['https://x.com/a/status/123','https://fxtwitter.com/i/status/123','X'],
+    ['https://youtu.be/AbC123','https://youtu.be/AbC123','YouTube'],
+    ['https://www.tiktok.com/@a/video/7354154112285527339','https://tt.embeds.now/v/7354154112285527339.html','TikTok']
+  ]) {
+    const source=msg(post);
+    const {state}=await deliver(source);
+    assert.equal(state,'link_removed');
+    assert.equal(calls[0].data.text,'Shared by @TestSender');
+    assert.deepEqual(calls[0].data.entities,[
+      {type:'italic',offset:0,length:'Shared by @TestSender'.length},
+      {type:'text_link',offset:10,length:'@TestSender'.length,url:post}
+    ]);
+    assert.equal(calls[0].data.link_preview_options.url,preview);
+    assert.equal((await update(msg(post,-101,{from:{id:78,first_name:'Ana 🦊'}}))).text,'Shared by Ana 🦊');
+    await db.prepare("INSERT INTO user_settings VALUES(78,0,'attribution','0')").run();
+    try {
+      assert.equal((await update(msg(post,-101,{from:{id:78,username:'TestSender'}}))).text,'Open on '+platform);
+    } finally {await db.prepare("DELETE FROM user_settings WHERE user_id=78").run();}
+    assert.equal((await update(msg('/clean '+post))).text,post);
+  }
+  const a='https://reddit.com/r/videos/comments/abc123/',b='https://facebook.com/reel/2727954357720978/';
+  const multi=await update(msg(a+' '+b));
+  assert.equal(multi.text,'Open on Reddit\nOpen on Facebook');
+  assertCompact(multi,[a,b]);
+});
+
 test('Telegram split italics still require the exact name, link and full credit',async()=>{
   const source=msg('https://instagram.com/reel/Example8/');
   const split=(a,b,patch={})=>m=>{
@@ -515,6 +574,32 @@ test('a successful reply explicitly marked preview-disabled keeps the original w
     const sent=await deliver(msg(raw),{change:message=>({...message,link_preview_options:options})});
     assert.deepEqual(sent.methods,['sendMessage','deleteMessage']);
   }
+});
+
+test('an accepted but mismatched preview URL retains the source without another send',async()=>{
+  const source=msg('https://www.facebook.com/watch/?v=1664876787784263');
+  const requested='https://fb.embeds.now/watch/?v=1664876787784263';
+  for(const url of [
+    'https://fb.embeds.now/watch/?v=2727954357720978','https://example.com/watch/?v=1664876787784263',
+    requested+'&tracking=unexpected',null,''
+  ]) {
+    const {methods,state,body}=await deliver(source,{change:sent=>({...sent,link_preview_options:{url}})});
+    assert.equal(state,'preview_mismatch');
+    assert.deepEqual(methods,['sendMessage']);
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.equal(calls.length,1);
+  }
+  for(const url of [requested,'https://fb.embeds.now/watch?v=1664876787784263']) {
+    assert.equal(matchesPreviewUrl(url,requested),true);
+    assert.equal((await deliver(source,{change:sent=>({...sent,link_preview_options:{url}})})).state,'link_removed');
+  }
+  const fallback=await deliver(source,{sendError:'Bad Request: WEBPAGE_CURL_FAILED',
+    change:sent=>({...sent,link_preview_options:{url:requested}})});
+  assert.equal(fallback.state,'preview_mismatch');
+  assert.deepEqual(fallback.methods,['sendMessage','sendMessage']);
+  // Match the native fallback actually requested, not the failed provider URL.
+  assert.equal((await deliver(source,{sendError:'Bad Request: WEBPAGE_CURL_FAILED',
+    change:sent=>({...sent,link_preview_options:{url:'https://www.facebook.com/watch?v=1664876787784263'}})})).state,'link_removed');
 });
 
 test('a failed delete never duplicates a reply or retries deletion on webhook replay',async()=>{
@@ -672,6 +757,270 @@ test('manual cleaning, opt-outs, protected sources and arbitrary destinations ne
   assert.throws(()=>privacyNetwork(link,{method:'GET'}),/Unsupported/);
 });
 
+test('the reported Instagram Reel falls back to its public cover without fetching media or bypassing the restriction',async()=>{
+  const raw='https://www.instagram.com/reel/Dhh7nWQIiGi/?igsh=tracking';
+  const clean=raw.split('?')[0],first='https://fxinstagram.com/reel/Dhh7nWQIiGi/',backup='https://mbedfx.app/ig/reel/Dhh7nWQIiGi/';
+  try {
+    cardResponse=(url,code)=>url.hostname==='fxinstagram.com'?new Response(null,{status:502}):cardHtml(code,{cover:true,restricted:true});
+    const {state,methods,body}=await deliver(msg(raw));
+    assert.deepEqual(cardCalls,[first,backup]);
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(state,'link_removed');
+    assert.equal(calls[0].data.text,'Shared by @TestSender');
+    assertCompact(calls[0].data,[clean]);
+    assert.equal(calls[0].data.link_preview_options.url,backup);
+    assert.equal(calls[0].data.link_preview_options.show_above_text,true);
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.deepEqual(cardCalls,[first,backup]);
+    // A real preview rejection falls back to native without losing the source.
+    const rejected=await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+    assert.deepEqual(rejected.methods,['sendMessage','sendMessage']);
+    assert.equal(rejected.state,'rich_rejected');
+    assert.equal(calls[1].data.link_preview_options.url,clean);
+    // Primary metadata is still preferred for working public posts.
+    cardResponse=(url,code)=>cardHtml(code);
+    assert.equal((await deliver(msg(raw))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first]);
+    assert.equal(calls[0].data.link_preview_options.url,first);
+    // A real restrictive notice on primary must not trigger another provider.
+    cardResponse=(url,code)=>cardHtml(code,{restricted:true});
+    assert.equal((await deliver(msg(raw))).state,'preview_unresolved');
+    assert.deepEqual(cardCalls,[first]);
+    assert.equal(calls[0].data.link_preview_options.url,clean);
+    cardResponse=(url,code)=>cardHtml(code,{cover:true,restricted:true});
+    assert.equal((await deliver(msg(raw))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first]);
+    // No reliable metadata: preserve original and try only native preview.
+    for(const response of [
+      ()=>new Response(null,{status:502}),
+      ()=>new Response(null,{status:302,headers:{Location:'https://example.com/private.mp4'}}),
+      (url,code)=>cardHtml(code,{wrong:true}),
+      ()=>new Response('<html><head>'+'x'.repeat(33000)+'</head></html>',{headers:{'Content-Type':'text/html'}}),
+      ()=>new Response(null,{headers:{'Content-Type':'video/mp4'}})
+    ]) {
+      cardResponse=response;
+      const result=await deliver(msg(raw));
+      assert.equal(result.state,'preview_unresolved');
+      assert.deepEqual(result.methods,['sendMessage']);
+      assert.deepEqual(cardCalls,[first,backup]);
+      assert.equal(calls[0].data.link_preview_options.url,clean);
+    }
+    // A fallback for a resolved share keeps the official share destination.
+    cardResponse=(url,code)=>url.hostname==='fxinstagram.com'?new Response(null,{status:404}):cardHtml(code,{cover:true,restricted:true});
+    shareResponse=()=>new Response(null,{status:302,headers:{Location:clean+'?igsh=tracking'}});
+    const share='https://instagram.com/share/reel/SampleShare1/';
+    assert.equal((await deliver(msg(share))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first,backup]);
+    assertCompact(calls[1].data,[share]);
+    assert.equal(calls[1].data.link_preview_options.url,backup);
+    // Manual, opt-out, second-link and non-Reel workflows incur zero probes.
+    assert.equal((await update(msg('/clean '+raw))).text,clean);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/embeds off'));
+    assert.equal((await update(msg(raw))).link_preview_options.url,clean);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/optout'));
+    assert.equal(await update(msg(raw)),undefined);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/optin'));
+    await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+    await update(msg('https://x.com/a/status/123 '+raw));
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('https://instagram.com/p/PhotoABC1/'));
+    assert.deepEqual(cardCalls,[]);
+  } finally {cardResponse=undefined;shareResponse=undefined;await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();}
+});
+
+test('metadata network permits only the two exact Reel paths and does not read video bodies',async()=>{
+  for(const url of [
+    'https://fxinstagram.com/video/Dhh7nWQIiGi.mp4','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/?secret=value',
+    'https://fxinstagram.com.evil.example/reel/Dhh7nWQIiGi/','https://user@fxinstagram.com/reel/Dhh7nWQIiGi/',
+    'https://mbedfx.app/ig/p/Dhh7nWQIiGi/','https://www.instagram.com/reel/Dhh7nWQIiGi/'
+  ])assert.throws(()=>privacyNetwork(url,{method:'GET'}),/Unsupported/);
+  const primary={name:'FxInstagram',url:'https://fxinstagram.com/reel/Dhh7nWQIiGi/'};
+  const calls=[];
+  assert.equal(await selectInstagramCard(primary,async url=>{
+    calls.push(url);return new Response(null,{status:403});
+  }),null);
+  assert.deepEqual(calls,[primary.url]);
+  assert.equal(await selectInstagramCard(primary,async()=>{throw Error('timeout');}),null);
+});
+
+test('the reported Facebook share Reel is cleaned, resolved once, previewed and safely replaced',async()=>{
+  const link='https://www.facebook.com/share/r/1EhbtyNJnP/';
+  const raw=link+'?mibextid=wwXIfr';
+  const reel='https://www.facebook.com/reel/2727954357720978/';
+  const preview='https://fb.embeds.now/reel/2727954357720978/';
+  assert.equal(officialLink(raw),link);
+  assert.equal(richPreview(link),null);
+  assert.equal(richPreview(reel).url,preview);
+  shareResponse=()=>new Response(null,{status:302,headers:{Location:reel+'?fs=e&rdid=tracking&share_url=discard'}});
+  try {
+    const clean=await update(msg('/clean '+raw));
+    assert.equal(clean.text,link);
+    assert.equal(clean.link_preview_options.url,link);
+    for(const chat of [-101,-102]) {
+      const source=msg(raw,chat);
+      const {methods,state,body}=await deliver(source);
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(calls[0].url,link);
+      assert.equal(calls[1].data.text,'Shared by @TestSender');
+      assertCompact(calls[1].data,[link]);
+      assert.deepEqual(calls[1].data.link_preview_options,{is_disabled:false,url:preview,prefer_large_media:true,show_above_text:true});
+      assert.equal(state,'link_removed');
+      assert.equal((await (await hook(body)).json()).duplicate,true);
+      assert.equal(calls.length,3);
+    }
+    assert.deepEqual((await deliver(msg('Look '+raw))).methods,['HEAD','sendMessage']);
+    const failure=await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+    assert.deepEqual(failure.methods,['HEAD','sendMessage','sendMessage']);
+    assert.equal(failure.state,'rich_rejected');
+    assert.equal(calls[2].data.link_preview_options.url,reel);
+    assertCompact(calls[2].data,[link]);
+    const disabled=await deliver(msg(raw),{change:receipt=>({...receipt,link_preview_options:{is_disabled:true}})});
+    assert.deepEqual(disabled.methods,['HEAD','sendMessage']);
+    assert.equal(disabled.state,'preview_disabled');
+    const second='https://x.com/name/status/123';
+    assert.deepEqual((await deliver(msg(second+' '+raw))).methods,['sendMessage','deleteMessage']);
+    assertCompact(calls[0].data,[second,link]);
+    await update(msg('/embeds off'));
+    assert.equal((await update(msg(raw))).link_preview_options.url,link);
+    await update(msg('/optout'));
+    assert.equal(await update(msg(raw)),undefined);
+    await update(msg('/optin'));
+  } finally {
+    shareResponse=undefined;
+    await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+  }
+});
+
+test('Facebook share resolution rejects unsafe, private or unsupported destinations without removing the source',async()=>{
+  const link='https://m.facebook.com/share/r/1EhbtyNJnP/';
+  const reel='/reel/2727954357720978/';
+  try {
+    for(const [status,location] of [
+      [302,'https://evil.example'+reel],[302,'https://facebook.com.evil.example'+reel],
+      [302,'http://facebook.com'+reel],[302,'https://user@facebook.com'+reel],
+      [302,'https://facebook.com:8000'+reel],[302,'/login/?next='+reel],
+      [302,'/share/r/OtherCode0'],[302,'/photo/?fbid=123'],[302,reel+'?access_token=private'],
+      [200,reel],[429,null],[403,null],[302,null]
+    ]) {
+      shareResponse=()=>new Response(null,{status,headers:location?{Location:location}:{}});
+      const {methods,state}=await deliver(msg(link));
+      assert.deepEqual(methods,['HEAD','sendMessage']);
+      assert.equal(calls[0].url,'https://www.facebook.com/share/r/1EhbtyNJnP/');
+      assert.equal(calls[1].data.link_preview_options.url,link);
+      assertCompact(calls[1].data,[link]);
+      assert.equal(state,'preview_unresolved');
+    }
+    assert.equal(await resolveFacebookShare(link,()=>{throw Error('timeout');}),null);
+    for(const message of [msg(link,-999),msg(link,45),msg(link,-101,{has_protected_content:true}),
+      msg(link,-101,{link_preview_options:{is_disabled:true}}),msg(link+'?access_token=private'),
+      msg('https://facebook.com/share/r/Bad'),msg('https://facebook.com/share/r/1EhbtyNJnP/extra'),
+      msg('https://facebook.com.evil.example/share/r/1EhbtyNJnP')])assert.equal(await update(message),undefined);
+    for(const url of ['https://www.facebook.com'+reel,'https://evil.example/share/r/1EhbtyNJnP',
+      link+'?mibextid=private','https://user@facebook.com/share/r/1EhbtyNJnP',
+      'https://facebook.com/share/r/../../reel/12345'])assert.throws(()=>privacyNetwork(url,{method:'HEAD'}),/Unsupported/);
+    for(const path of ['/share/v/VideoCode0/','/share/p/PostCode00/','/share/ShareCode0/']) {
+      const raw='https://www.facebook.com'+path+'?mibextid=tracking';
+      assert.equal((await update(msg('/clean '+raw))).text,'https://www.facebook.com'+path);
+    }
+  } finally {shareResponse=undefined;}
+});
+
+test('TikTok short share links resolve a verified video with one cleaned official HEAD',async()=>{
+  const id='7708770474159033608',direct='https://www.tiktok.com/@gudsed/video/'+id;
+  const preview='https://tt.embeds.now/v/'+id+'.html';
+  shareResponse=()=>new Response(null,{status:301,headers:{Location:direct+'?_r=1&_t=tracking'}});
+  try {
+    for(const share of ['https://vm.tiktok.com/ZGdX34HQg/','https://vt.tiktok.com/ZGdX34HQg/','https://www.tiktok.com/t/ZGdX34HQg/']) {
+      const raw=share+'?_t=tracking';
+      assert.equal(officialLink(raw),share);
+      const {state,methods,body}=await deliver(msg(raw));
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(calls[0].url,share);
+      assert.equal(calls[1].data.text,'Shared by @TestSender');
+      assertCompact(calls[1].data,[share]);
+      assert.deepEqual(calls[1].data.link_preview_options,{is_disabled:false,url:preview,prefer_large_media:true,show_above_text:true});
+      assert.equal(state,'link_removed');
+      assert.equal((await (await hook(body)).json()).duplicate,true);
+      assert.equal(calls.length,3);
+      const rejected=await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+      assert.deepEqual(rejected.methods,['HEAD','sendMessage','sendMessage']);
+      assert.equal(rejected.state,'rich_rejected');
+      assert.equal(calls[2].data.link_preview_options.url,direct);
+      assertCompact(calls[2].data,[share]);
+      assert.equal((await update(msg('/clean '+raw))).text,share);
+      assert.equal((await deliver(msg('https://x.com/a/status/123 '+raw))).methods[0],'sendMessage');
+    }
+    const raw='https://vm.tiktok.com/ZGdX34HQg/';
+    await update(msg('/embeds off'));
+    assert.equal((await update(msg(raw))).link_preview_options.url,raw);
+    await update(msg('/optout'));
+    assert.equal(await update(msg(raw)),undefined);
+    await update(msg('/optin'));
+  } finally {shareResponse=undefined;await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();}
+});
+
+test('TikTok missing, expired, photo, login and untrusted redirects are never promoted or deleted',async()=>{
+  const short='https://vm.tiktok.com/ZNew2Xa1j/';
+  const path='/@gudsed/video/7708770474159033608';
+  const direct='https://www.tiktok.com'+path;
+  try {
+    for(const [status,location] of [[302,'https://www.tiktok.com/?_r=1'],[302,'https://www.tiktok.com/login'],
+      [302,'https://www.tiktok.com/@gudsed/photo/7708770474159033608'],[302,'https://vm.tiktok.com/AnotherCode/'],
+      [302,'https://tiktok.com.evil.example'+path],[302,'https://evil.example'+path],[302,'http://tiktok.com'+path],
+      [302,'https://user@tiktok.com'+path],[302,'https://tiktok.com:8000'+path],
+      [302,direct+'?access_token=secret'],[403,null],[429,null],[200,direct],[302,null]]) {
+      shareResponse=()=>new Response(null,{status,headers:location?{Location:location}:{}});
+      const {methods,state}=await deliver(msg(short));
+      assert.deepEqual(methods,['HEAD','sendMessage']);
+      assert.equal(state,'preview_unresolved');
+      assert.equal(calls[1].data.link_preview_options.url,short);
+      assertCompact(calls[1].data,[short]);
+    }
+    assert.equal(await resolveTikTokShare(short,()=>{throw Error('timeout');}),null);
+    for(const message of [msg(short,-999),msg(short,45),msg(short,-101,{has_protected_content:true}),
+      msg(short,-101,{link_preview_options:{is_disabled:true}}),msg(short+'?access_token=private'),
+      msg('https://vm.tiktok.com/Bad/'),msg('https://vm.tiktok.com/ZNew2Xa1j/extra'),
+      msg('https://vm.tiktok.com.evil.example/ZNew2Xa1j/')])assert.equal(await update(message),undefined);
+    for(const url of [direct,'https://evil.example/t/ZNew2Xa1j/',short+'?_t=secret',
+      'https://user@vm.tiktok.com/ZNew2Xa1j/','https://vm.tiktok.com:8080/ZNew2Xa1j/',
+      'https://www.tiktok.com/t/../../@gudsed/video/7708770474159033608'])assert.throws(()=>privacyNetwork(url,{method:'HEAD'}),/Unsupported/);
+  } finally {shareResponse=undefined;}
+});
+
+test('Facebook video share and Watch links use verified ID-only routes and preserve the original destination',async()=>{
+  const id='1664876787784263',watch='https://www.facebook.com/watch/?v='+id,provider='https://fb.embeds.now/watch/?v='+id;
+  const owner='https://www.facebook.com/icefrost.vn/videos/'+id+'/';
+  for(const raw of [watch+'&mibextid=tracking',owner+'?fbclid=tracking']) {
+    const {state,methods}=await deliver(msg(raw));
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(state,'link_removed');
+    assert.equal(calls[0].data.link_preview_options.url,provider);
+    assertCompact(calls[0].data,[officialLink(raw)]);
+  }
+  const share='https://www.facebook.com/share/v/VideoCode0/';
+  try {
+    for(const location of [watch+'&fs=tracker',owner+'?mibextid=tracking']) {
+      shareResponse=()=>new Response(null,{status:302,headers:{Location:location}});
+      const {state,methods}=await deliver(msg(share+'?mibextid=tracking'));
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(state,'link_removed');
+      assert.equal(calls[1].data.link_preview_options.url,provider);
+      assertCompact(calls[1].data,[share]);
+      const rejected=await deliver(msg(share),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+      assert.equal(rejected.state,'rich_rejected');
+      assert.equal(calls[2].data.link_preview_options.url,watch);
+    }
+    for(const location of [watch+'&access_token=private','/watch/?v=123&v=456','/watch/','/some/profile','/photo/?fbid=123']) {
+      shareResponse=()=>new Response(null,{status:302,headers:{Location:location}});
+      assert.equal((await deliver(msg(share))).state,'preview_unresolved');
+      assert.equal(calls[1].data.link_preview_options.url,share);
+    }
+  } finally {shareResponse=undefined;}
+});
+
 test('manual replies accept own plain posts and never echo private, hidden or unsupported input',async()=>{
   const link='https://reddit.com/r/videos/comments/abc123/view/?share_id=tracking';
   const reply=extra=>update(msg('/clean',-101,{reply_to_message:msg(link,-101,extra)}));
@@ -710,7 +1059,7 @@ test('privacy and reporting work privately without forwarding a report or exposi
   assert.match(html,/\/embeds off/);
   assert.match(html,/External previews are on by default/);
   assert.match(html,/header-only request/);
-  assert.match(html,/fxinstagram.com.*r.embeds.now.*tt.embeds.now.*fxtwitter.com/);
+  assert.match(html,/fxinstagram.com.*mbedfx.app.*r.embeds.now.*tt.embeds.now.*fb.embeds.now.*fxtwitter.com/);
   assert.match(html,/24 hours/);
   assert.doesNotMatch(html,/<script|<iframe|-101|-102|webhook-secret-test/i);
   const info=await update(msg('/privacy',45));

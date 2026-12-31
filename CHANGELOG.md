@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.6] - 2026-12-31
+
+### Fixed
+
+- Clean Facebook share links, including the reported `/share/r/1EhbtyNJnP/?mibextid=wwXIfr`. Resolve the first eligible share via one bounded official redirect-header request; only validated Reel IDs use the Embeds.now preview route. Keep the official cleaned destination and existing source-preservation safeguards.
+- Recover the reported Instagram Reel `Dhh7nWQIiGi` from unavailable FxInstagram metadata using bounded mBedFX cover-card fallback. Respect age/login restrictions and preserve the source if neither service offers a usable card.
+- Resolve eligible TikTok short shares through one cleaned official header request, and add numeric Facebook Watch/profile-video previews, including resolved video shares. Preserve the clickable official link and native fallback.
+- Prevent original-message deletion if a confirmed Telegram reply reports a different preview URL; accept only the observed trailing-slash normalization.
+- Display `Shared by @username` consistently for single-link automatic replies, including Reddit and Facebook. Honour existing sender-attribution choices and retain distinct multi-link labels.
+
+### Changed
+
+- Exercise Instagram Reel card metadata, Facebook and TikTok share resolution and both automatic caption formats during the quiet staging release check. Keep production checks silent and the free-tier allowances unchanged.
+
 ## [3.4.5] - 2026-12-31
 
 ### Fixed
