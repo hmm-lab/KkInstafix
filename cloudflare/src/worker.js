@@ -255,7 +255,7 @@ export function createWorker(archive) {
         if(deliveryProof&&pathname==='/admin/release-test') {
           try {
             const result=await releaseTest(new Store(db),env,now(),deliveryProof,budget);
-            return result?json(result):json({error:'Forbidden'},403);
+            return result?json(result,result.ok?200:502):json({error:'Forbidden'},403);
           } catch {return json({error:'Release check failed'},502);}
         }
         if(deliveryProof) {

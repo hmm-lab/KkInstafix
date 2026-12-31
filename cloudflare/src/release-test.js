@@ -35,15 +35,20 @@ function creditMatches(reply,me) {
 
 // Only IDs returned by this invocation's two successful sends are eligible
 // for cleanup. Never retry a send or guess a message ID on a timeout.
-async function testMessages(tg,chat,me,clean,automatic) {
+async function testMessages(tg,chat,me,clean,automatic,report) {
   const owned=new Set();
   async function send({text,...options},replyTo) {
     if(replyTo)options.reply_parameters={message_id:replyTo,allow_sending_without_reply:false};
+    report.step=replyTo?'send-credit':'send-clean';
     const msg=await tg.send(chat,text,options);
+    report.step=replyTo?'credit-sender':'clean-sender';
     if(msg.chat?.id!==chat||!msg.from?.is_bot||msg.from.id!==me.id||owned.has(msg.message_id))
       throw Error('unconfirmed sender');
     owned.add(msg.message_id);
-    if(msg.text!==text||msg.link_preview_options?.is_disabled)throw Error('unconfirmed text');
+    report.step=replyTo?'credit-text':'clean-text';
+    if(msg.text!==text)throw Error('unconfirmed text');
+    report.step=replyTo?'credit-disabled':'clean-disabled';
+    if(msg.link_preview_options?.is_disabled)throw Error('disabled');
     return msg;
   }
   try {
@@ -51,14 +56,26 @@ async function testMessages(tg,chat,me,clean,automatic) {
     const reply=await send(automatic,source.message_id);
     const parent=reply.reply_to_message;
     const card=reply.link_preview_options;
-    if(parent?.message_id!==source.message_id||parent.chat?.id!==chat||parent.from?.id!==me.id||
-       parent.text!==post||!creditMatches(reply,me)||card?.url!==preview||!card.show_above_text)
-      throw Error('unconfirmed reply');
+    // Record only fixed comparison results. Never return chat, user or message data.
+    report.step='reply';
+    report.parent=parent?.message_id===source.message_id&&parent.chat?.id===chat&&
+      parent.from?.id===me.id&&parent.text===post;
+    report.credit=creditMatches(reply,me);
+    report.link=reply.entities?.some(e=>e.type==='text_link'&&e.url===post&&
+      e.offset===10&&e.length===me.username.length+1)===true;
+    report.italics=reply.entities?.filter(e=>e.type==='italic').length??0;
+    report.card=!!card;
+    report.preview=card?.url===preview;
+    report.above=card?.show_above_text===true;
+    if(!report.parent||!report.credit||!report.preview||!report.above)throw Error('unconfirmed reply');
+    report.step='cleanup';
   } finally {
     let removed=true;
     for(const message_id of [...owned].reverse()) {
       if(await tg.call('deleteMessage',{chat_id:chat,message_id},4000).catch(()=>false)!==true)removed=false;
     }
+    report.confirmed=owned.size;
+    report.cleaned=removed;
     if(!removed)throw Error('cleanup');
   }
 }
@@ -91,7 +108,12 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     const claimed=await store.stmt('INSERT OR IGNORE INTO release_checks VALUES(?,?,?) RETURNING nonce',
       'testing:'+drill,build,stamp).first();
     if(!claimed)throw Error('already tested');
-    await testMessages(tg,chat,me,clean,automatic);
+    const report={};
+    try {await testMessages(tg,chat,me,clean,automatic,report);}
+    catch(error) {
+      if(Number.isInteger(error.code))report.telegramCode=error.code;
+      return {ok:false,report};
+    }
     await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','tested:'+drill,build,Math.floor(Date.now()/1000)).run();
     return {ok:true,build,mode:'staging'};
   }
