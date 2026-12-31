@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Accept Telegram splitting italic sender credits at the name while checking every clickable link exactly.
+- Accept Telegram splitting italic sender credits at the name while checking every clickable link exactly. Allow Telegram to remove the final slash from the test preview service URL.
 
 ### Changed
 

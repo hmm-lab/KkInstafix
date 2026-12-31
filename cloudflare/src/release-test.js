@@ -65,11 +65,9 @@ async function testMessages(tg,chat,me,clean,automatic,report) {
       e.offset===10&&e.length===me.username.length+1)===true;
     report.italics=reply.entities?.filter(e=>e.type==='italic').length??0;
     report.card=!!card;
-    // The requested URL was checked before sending. Telegram can omit it
-    // in the receipt. An unexpected explicit destination still fails.
-    report.echoed=!!card?.url;
-    report.native=card?.url===post;
-    report.preview=!!card&&(!card.url||card.url===preview);
+    // Telegram can remove the trailing slash from this fixed preview URL.
+    // The clickable Instagram destination above must always match exactly.
+    report.preview=card?.url===preview||card?.url===preview.slice(0,-1);
     report.above=card?.show_above_text===true;
     if(!report.parent||!report.credit||!report.preview||!report.above)throw Error('unconfirmed reply');
     report.step='cleanup';
