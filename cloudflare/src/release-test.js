@@ -3,15 +3,16 @@ import {TelegramClient} from './telegram.js';
 import {unseal} from './security.js';
 
 // Fixed input only. Never accept a chat, post, sender or message ID from HTTP.
-const post='https://www.instagram.com/reel/Dgp27zQpqFh/';
-const preview='https://fxinstagram.com/reel/Dgp27zQpqFh/';
+const post='https://www.instagram.com/reel/Dhh7nWQIiGi/';
+const preview='https://fxinstagram.com/reel/Dhh7nWQIiGi/';
+const backup='https://mbedfx.app/ig/reel/Dhh7nWQIiGi/';
 
 const facebookPost='https://www.facebook.com/share/r/1EhbtyNJnP/';
 const facebookPreview='https://fb.embeds.now/reel/2727954357720978/';
 
 async function render(env,chat,me,manual,facebook=false) {
   const official=facebook?facebookPost:post;
-  const expectedPreview=facebook?facebookPreview:preview;
+  const expectedPreviews=manual?[official]:facebook?[facebookPreview]:[preview,backup];
   const msg={message_id:1,date:Math.floor(Date.now()/1000),chat:{id:chat,type:'supergroup'},
     from:{id:me.id,is_bot:false,username:me.username},text:(manual?'/clean ':'')+official+(facebook?'?mibextid=test':'?igsh=test')};
   // Run the deployed parser and reply builder without a real update, delivery
@@ -25,7 +26,7 @@ async function render(env,chat,me,manual,facebook=false) {
     reply={text,entities:options.entities,link_preview_options:options.link_preview_options};
   }},env,{});
   const card=reply?.link_preview_options;
-  if(!card||card.is_disabled!==false||card.url!==(manual?official:expectedPreview)||
+  if(!card||card.is_disabled!==false||!expectedPreviews.includes(card.url)||
       (!manual&&(!card.show_above_text||!card.prefer_large_media)))throw Error('preview');
   if(manual?reply.text!==official:!creditMatches(reply,me,official))throw Error('label');
   return reply;
@@ -107,8 +108,6 @@ export async function releaseTest(store,env,stamp,proof,budget) {
   const index=members.findIndex(m=>m?.status==='administrator'&&m.can_delete_messages===true);
   if(index<0)throw Error('permissions');
   const chat=chats[index];
-  const clean=await render(env,chat,me,true);
-  const automatic=await render(env,chat,me,false);
   if(drill!==undefined) {
     if(!/^[a-f0-9]{32}$/.test(drill)||chats.length!==1||String(chat)!==String(env.RELEASE_CHAT_ID)||
        env.WEBHOOK_URL!=='https://kkinstafix-staging.legend-mysterio.workers.dev/webhook'||
@@ -117,8 +116,11 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     const claimed=await store.stmt('INSERT OR IGNORE INTO release_checks VALUES(?,?,?) RETURNING nonce',
       'testing:'+drill,build,stamp).first();
     if(!claimed)throw Error('already tested');
-    const report={platform:'Instagram'};
+    const report={platform:'Instagram',step:'render'};
     try {
+      const igEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
+      const clean=await render(igEnv,chat,me,true);
+      const automatic=await render(igEnv,chat,me,false);
       await testMessages(tg,chat,me,clean,automatic,report);
       // A separate fixed Facebook fixture exercises the real header resolver
       // as well as both Telegram reply formats. No arbitrary outbound URL.
@@ -137,7 +139,15 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','tested:'+drill,build,Math.floor(Date.now()/1000)).run();
     return {ok:true,build,mode:'staging'};
   }
-  // Production remains read-only, including the fixed share redirect fixture.
+  // Production remains read-only, including the fixed metadata and share fixtures.
+  const igEnv={...env,REQUEST_FETCH:async url=>{
+    if(url!==preview)throw Error('destination');
+    return new Response('<html><head><meta property="og:url" content="'+post+'">'+
+      '<meta property="og:title" content="Public Reel"><meta property="og:image" content="https://example.com/cover.jpg"></head></html>',
+      {headers:{'Content-Type':'text/html'}});
+  }};
+  await render(igEnv,chat,me,true);
+  await render(igEnv,chat,me,false);
   const fbEnv={...env,REQUEST_FETCH:async url=>{
     if(url!==facebookPost)throw Error('destination');
     return new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/'}});

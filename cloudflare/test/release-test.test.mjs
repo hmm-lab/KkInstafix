@@ -15,6 +15,15 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
       WEBHOOK_SECRET:'secret',WEBHOOK_URL:origin+'/webhook',RELEASE_CHAT_ID:release,ALLOWED_CHAT_IDS:groups,
       RELEASE_BUILD:build,...(silent?{}:{RELEASE_DRILL:drill})},
     outboundService:async request=>{
+      if(request.method==='GET'){
+        calls.push({method:'GET',url:request.url});
+        if(request.url==='https://fxinstagram.com/reel/Dhh7nWQIiGi/')return new Response(null,{status:502});
+        assert.equal(request.url,'https://mbedfx.app/ig/reel/Dhh7nWQIiGi/');
+        return fault==='instagram-metadata'?new Response(null,{status:502}):new Response(
+          '<html><head><meta property="og:url" content="https://www.instagram.com/reel/Dhh7nWQIiGi/">'+
+          '<meta property="og:title" content="Public Reel"><meta property="og:description" content="🔞 Age-restricted on Instagram. Sign-in required to watch, so this is only its cover.">'+
+          '<meta property="og:image" content="https://example.com/cover.jpg"></head></html>',{headers:{'Content-Type':'text/html'}});
+      }
       if(request.method==='HEAD'){
         calls.push({method:'HEAD',url:request.url});
         assert.equal(request.url,'https://www.facebook.com/share/r/1EhbtyNJnP/');
@@ -76,10 +85,11 @@ test('release proof is build-bound, short-lived, and single-use. Only the test b
   assert.equal((await f.check()).status,403);
   await f.issue();
   assert.equal((await f.check()).status,502);
-  assert.deepEqual(f.sent.map(m=>m.text),['https://www.instagram.com/reel/Dgp27zQpqFh/','Shared by @KkInstafixTest_bot','https://www.facebook.com/share/r/1EhbtyNJnP/','Shared by @KkInstafixTest_bot']);
+  assert.deepEqual(f.sent.map(m=>m.text),['https://www.instagram.com/reel/Dhh7nWQIiGi/','Shared by @KkInstafixTest_bot','https://www.facebook.com/share/r/1EhbtyNJnP/','Shared by @KkInstafixTest_bot']);
   assert.ok(f.calls.filter(c=>c.method==='sendMessage').every(c=>c.data.disable_notification&&c.data.chat_id===-101));
   assert.deepEqual(f.deletes(),[{chat_id:-101,message_id:12},{chat_id:-101,message_id:11},{chat_id:-101,message_id:14},{chat_id:-101,message_id:13}]);
   assert.deepEqual(await f.receipt(),{nonce:'tested:'+drill});
+  assert.deepEqual(f.calls.filter(c=>c.method==='GET').map(c=>c.url),['https://fxinstagram.com/reel/Dhh7nWQIiGi/','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/']);
 });
 
 test('failed Facebook header lookup stops the drill and leaves no Instagram test messages',async t=>{
@@ -91,6 +101,17 @@ test('failed Facebook header lookup stops the drill and leaves no Instagram test
   assert.equal(await f.receipt(),null);
   assert.deepEqual(f.deletes().map(c=>c.message_id),[12,11]);
   assert.equal(f.calls.filter(c=>c.method==='HEAD').length,1);
+});
+
+test('unavailable Instagram Reel metadata fails before posting any test message',async t=>{
+  const f=await fixture(t,{fault:'instagram-metadata'});
+  await f.issue();
+  const response=await f.check();
+  assert.equal(response.status,502);
+  assert.deepEqual(await response.json(),{ok:false,report:{platform:'Instagram',step:'render'}});
+  assert.equal(f.sent.length,0);
+  assert.deepEqual(f.deletes(),[]);
+  assert.equal(await f.receipt(),null);
 });
 
 test('production checks run silently even with two approved groups',async t=>{

@@ -4,19 +4,30 @@ import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
 import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare,resolveFacebookShare} from '../src/privacy.js';
+import {instagramMetadataPath,selectInstagramCard} from '../src/instagram-card.js';
 import {richPreview} from '../src/embeds.js';
 import {VERSION} from '../src/version.js';
 
-const origin='https://bot.example',secret='webhook-secret-test',calls=[];
+const origin='https://bot.example',secret='webhook-secret-test',calls=[],cardCalls=[];
 const digest=text=>createHash('sha256').update(text).digest('hex');
 const bundle=new URL('../dist/worker.js',import.meta.url);
-let nextError,replyReceipt,deleteFailure,shareResponse;
+let nextError,replyReceipt,deleteFailure,shareResponse,cardResponse;
 const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundle.pathname,
   d1Databases:{DB:'privacy-test'},r2Buckets:{MEDIA_BUCKET:'must-stay-unused'},compatibilityDate:'2026-08-06',
   bindings:{ALLOWED_CHAT_IDS:'-101,-102',CONFIG_KEY:'ab'.repeat(32),SETUP_HASH:digest('setup'),RELEASE_BUILD:'b'.repeat(40),
     ADMIN_HASH:digest('admin'),RELEASE_CHAT_ID:'-101',RELEASE_DRILL:'a'.repeat(32),WEBHOOK_SECRET:secret,WEBHOOK_URL:origin+'/webhook'},
   outboundService:async request=>{
     const url=new URL(request.url),method=url.pathname.split('/').at(-1);
+    if(request.method==='GET') {
+      cardCalls.push(url.href);
+      const code=instagramMetadataPath(url.href);
+      assert.ok(code);
+      assert.equal(request.headers.get('authorization'),null);
+      assert.equal(request.headers.get('cookie'),null);
+      assert.equal(request.headers.get('referer'),null);
+      assert.equal(request.headers.get('accept'),'text/html');
+      return cardResponse?cardResponse(url,code):cardHtml(code);
+    }
     if(request.method==='HEAD') {
       calls.push({host:url.hostname,method:'HEAD',url:url.href});
       assert.ok(['www.instagram.com','www.facebook.com'].includes(url.hostname));
@@ -47,6 +58,14 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
       method==='sendMessage'?{message_id:128}:true;
     return Response.json({ok:true,result});
   }});
+function cardHtml(code,{cover=false,restricted=false,wrong=false}={}) {
+  const canonical='https://www.instagram.com/reel/'+(wrong?'DifferentCode9':code)+'/';
+  return new Response('<html><head><meta property="og:url" content="'+canonical+'">'+
+    '<meta property="og:title" content="Public Reel">'+
+    (restricted?'<meta name="og:description" content="🔞 Age-restricted on Instagram. Sign-in required to watch, so this is only its cover.">':'')+
+    (cover?'<meta content="https://example.com/cover.jpg" property="og:image">':'<meta property="og:video" content="https://example.com/video.mp4">')+
+    '</head><body></body></html>',{headers:{'Content-Type':'text/html; charset=utf-8'}});
+}
 const send=(path,payload,headers={})=>mf.dispatchFetch(origin+path,{method:'POST',
   headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});
 let db,seq=0;
@@ -54,7 +73,7 @@ const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{
   chat:{type:chat<0?'supergroup':'private',id:chat},...extra});
 const hook=body=>send('/webhook',body,{'X-Telegram-Bot-Api-Secret-Token':secret});
 async function update(message,fields={}) {
-  calls.length=0;
+  calls.length=0;cardCalls.length=0;
   const r=await hook({update_id:++seq,message,...fields});
   assert.equal(r.status,200);
   assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
@@ -84,13 +103,13 @@ after(()=>mf.dispose());
 
 test('deployed bundle excludes media senders, rejects saved URLs even with R2 and exposes no chat IDs',async()=>{
   const text=await readFile(bundle,'utf8');
-  assert.doesNotMatch(text,/sendVideo|sendPhoto|sendMediaGroup|TelegramBot \(like TwitterBot\)|function instagramPost\(|function redditVideo\(/);
+  assert.doesNotMatch(text,/sendVideo|sendPhoto|sendMediaGroup|function instagramPost\(|function redditVideo\(/);
   const health=await (await mf.dispatchFetch(origin+'/health')).json();
   assert.equal(health.version,VERSION);
   assert.equal(health.mode,'automatic-official-links');
   assert.equal(health.approved_groups,2);
   assert.equal(health.saved_media,false);
-  assert.equal(health.provider_options,5);
+  assert.equal(health.provider_options,6);
   assert.equal(health.external_previews,'default-on');
   assert.equal(health.remove_original,'confirmed-link-only');
   assert.doesNotMatch(JSON.stringify(health),/-101|-102/);
@@ -360,7 +379,7 @@ test('only a confirmed preview rejection retries once using the official link',a
 // by Telegram. Other tests deliberately use a minimal receipt with no snapshot.
 async function deliver(source,{change,sendError,deleteError}={}) {
   const body={update_id:++seq,message:source};
-  calls.length=0;
+  calls.length=0;cardCalls.length=0;
   replyReceipt=data=>{
     const sent={message_id:128,chat:source.chat,from:{id:765,is_bot:true},text:data.text,
       message_thread_id:data.message_thread_id,entities:data.entities,reply_to_message:source};
@@ -703,6 +722,95 @@ test('manual cleaning, opt-outs, protected sources and arbitrary destinations ne
   assert.throws(()=>privacyNetwork(link,{method:'GET'}),/Unsupported/);
 });
 
+test('the reported Instagram Reel falls back to its public cover without fetching media or bypassing the restriction',async()=>{
+  const raw='https://www.instagram.com/reel/Dhh7nWQIiGi/?igsh=tracking';
+  const clean=raw.split('?')[0],first='https://fxinstagram.com/reel/Dhh7nWQIiGi/',backup='https://mbedfx.app/ig/reel/Dhh7nWQIiGi/';
+  try {
+    cardResponse=(url,code)=>url.hostname==='fxinstagram.com'?new Response(null,{status:502}):cardHtml(code,{cover:true,restricted:true});
+    const {state,methods,body}=await deliver(msg(raw));
+    assert.deepEqual(cardCalls,[first,backup]);
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(state,'link_removed');
+    assert.equal(calls[0].data.text,'Shared by @TestSender');
+    assertCompact(calls[0].data,[clean]);
+    assert.equal(calls[0].data.link_preview_options.url,backup);
+    assert.equal(calls[0].data.link_preview_options.show_above_text,true);
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.deepEqual(cardCalls,[first,backup]);
+    // A real preview rejection falls back to native without losing the source.
+    const rejected=await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+    assert.deepEqual(rejected.methods,['sendMessage','sendMessage']);
+    assert.equal(rejected.state,'rich_rejected');
+    assert.equal(calls[1].data.link_preview_options.url,clean);
+    // Primary metadata is still preferred for working public posts.
+    cardResponse=(url,code)=>cardHtml(code);
+    assert.equal((await deliver(msg(raw))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first]);
+    assert.equal(calls[0].data.link_preview_options.url,first);
+    // A real restrictive notice on primary must not trigger another provider.
+    cardResponse=(url,code)=>cardHtml(code,{restricted:true});
+    assert.equal((await deliver(msg(raw))).state,'preview_unresolved');
+    assert.deepEqual(cardCalls,[first]);
+    assert.equal(calls[0].data.link_preview_options.url,clean);
+    cardResponse=(url,code)=>cardHtml(code,{cover:true,restricted:true});
+    assert.equal((await deliver(msg(raw))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first]);
+    // No reliable metadata: preserve original and try only native preview.
+    for(const response of [
+      ()=>new Response(null,{status:502}),
+      ()=>new Response(null,{status:302,headers:{Location:'https://example.com/private.mp4'}}),
+      (url,code)=>cardHtml(code,{wrong:true}),
+      ()=>new Response('<html><head>'+'x'.repeat(33000)+'</head></html>',{headers:{'Content-Type':'text/html'}}),
+      ()=>new Response(null,{headers:{'Content-Type':'video/mp4'}})
+    ]) {
+      cardResponse=response;
+      const result=await deliver(msg(raw));
+      assert.equal(result.state,'preview_unresolved');
+      assert.deepEqual(result.methods,['sendMessage']);
+      assert.deepEqual(cardCalls,[first,backup]);
+      assert.equal(calls[0].data.link_preview_options.url,clean);
+    }
+    // A fallback for a resolved share keeps the official share destination.
+    cardResponse=(url,code)=>url.hostname==='fxinstagram.com'?new Response(null,{status:404}):cardHtml(code,{cover:true,restricted:true});
+    shareResponse=()=>new Response(null,{status:302,headers:{Location:clean+'?igsh=tracking'}});
+    const share='https://instagram.com/share/reel/SampleShare1/';
+    assert.equal((await deliver(msg(share))).state,'link_removed');
+    assert.deepEqual(cardCalls,[first,backup]);
+    assertCompact(calls[1].data,[share]);
+    assert.equal(calls[1].data.link_preview_options.url,backup);
+    // Manual, opt-out, second-link and non-Reel workflows incur zero probes.
+    assert.equal((await update(msg('/clean '+raw))).text,clean);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/embeds off'));
+    assert.equal((await update(msg(raw))).link_preview_options.url,clean);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/optout'));
+    assert.equal(await update(msg(raw)),undefined);
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('/optin'));
+    await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+    await update(msg('https://x.com/a/status/123 '+raw));
+    assert.deepEqual(cardCalls,[]);
+    await update(msg('https://instagram.com/p/PhotoABC1/'));
+    assert.deepEqual(cardCalls,[]);
+  } finally {cardResponse=undefined;shareResponse=undefined;await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();}
+});
+
+test('metadata network permits only the two exact Reel paths and does not read video bodies',async()=>{
+  for(const url of [
+    'https://fxinstagram.com/video/Dhh7nWQIiGi.mp4','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/?secret=value',
+    'https://fxinstagram.com.evil.example/reel/Dhh7nWQIiGi/','https://user@fxinstagram.com/reel/Dhh7nWQIiGi/',
+    'https://mbedfx.app/ig/p/Dhh7nWQIiGi/','https://www.instagram.com/reel/Dhh7nWQIiGi/'
+  ])assert.throws(()=>privacyNetwork(url,{method:'GET'}),/Unsupported/);
+  const primary={name:'FxInstagram',url:'https://fxinstagram.com/reel/Dhh7nWQIiGi/'};
+  const calls=[];
+  assert.equal(await selectInstagramCard(primary,async url=>{
+    calls.push(url);return new Response(null,{status:403});
+  }),null);
+  assert.deepEqual(calls,[primary.url]);
+  assert.equal(await selectInstagramCard(primary,async()=>{throw Error('timeout');}),null);
+});
+
 test('the reported Facebook share Reel is cleaned, resolved once, previewed and safely replaced',async()=>{
   const link='https://www.facebook.com/share/r/1EhbtyNJnP/';
   const raw=link+'?mibextid=wwXIfr';
@@ -823,7 +931,7 @@ test('privacy and reporting work privately without forwarding a report or exposi
   assert.match(html,/\/embeds off/);
   assert.match(html,/External previews are on by default/);
   assert.match(html,/header-only request/);
-  assert.match(html,/fxinstagram.com.*r.embeds.now.*tt.embeds.now.*fb.embeds.now.*fxtwitter.com/);
+  assert.match(html,/fxinstagram.com.*mbedfx.app.*r.embeds.now.*tt.embeds.now.*fb.embeds.now.*fxtwitter.com/);
   assert.match(html,/24 hours/);
   assert.doesNotMatch(html,/<script|<iframe|-101|-102|webhook-secret-test/i);
   const info=await update(msg('/privacy',45));

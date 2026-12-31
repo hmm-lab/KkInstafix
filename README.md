@@ -25,7 +25,8 @@ Telegram uses third-party previews by default for supported public links. Send `
 
 | First link in the reply | Default preview service |
 | --- | --- |
-| Instagram post, Reel or resolvable share link | FxInstagram |
+| Instagram post or resolvable share link | FxInstagram |
+| Instagram Reel | FxInstagram, then mBedFX if the first preview is unavailable |
 | Reddit post or gallery with a post ID | Embeds.now |
 | Facebook Reel or share link resolving directly to a Reel | Embeds.now |
 | TikTok video with a post ID | Embeds.now |
@@ -34,9 +35,11 @@ Telegram uses third-party previews by default for supported public links. Send `
 
 Group admins should notify members of the default and how to disable it before sharing further posts. Telegram can request a card using a URL containing the public post ID and optional media position. Providers may log requests or cache content. The bot omits Telegram identities, surrounding text, author handles, titles and trackers from the preview URL. Share only public posts you are entitled to share. The bot cannot verify visibility or guarantee playback.
 
+For a simple Instagram Reel, the bot reads up to 32 KiB of public preview HTML per provider before replying. FxInstagram stays first; mBedFX is tried only when the first card is unavailable. The bot does not fetch media, follow provider redirects or bypass a reported access restriction. An age-restricted cover-only card may be shown, but playback requires the original app. If neither provider returns matching usable metadata, the bot tries the native preview and retains the original.
+
 If Instagram or Facebook cannot resolve a share code, the bot keeps the original and asks Telegram to preview the official share link. If the code resolved and Telegram rejects the rich preview, the bot uses the direct Instagram or Facebook post for the native preview and keeps the original. The compact label still opens the cleaned link you shared. If Telegram explicitly rejects a native preview, the bot sends the official link without a card, explains that the preview is unavailable when space permits, and keeps the original. It does not retry uncertain or successful sends. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
-Routine release checks run automatically. The staging bot sends two pairs of quiet messages (Instagram and Facebook) in its dedicated test group and removes its own test messages. Production checks send nothing. A successful check confirms the reply format, official destinations and preview positions. Video playback still depends on Telegram and the post. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
+Routine release checks run automatically. The staging bot sends two pairs of quiet messages (Instagram and Facebook) in its dedicated test group and removes its own test messages. Production checks send nothing. A successful check confirms the fixed Instagram Reel metadata, reply format, official destinations and preview positions. Video playback still depends on Telegram and the post. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 
 <details>
 <summary>Archived 2.x behaviour and Python reference. Do not follow these instructions for 3.x.</summary>

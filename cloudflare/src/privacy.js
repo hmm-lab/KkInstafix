@@ -1,22 +1,23 @@
 import {stripTracking,trim} from './links.js';
 import {VERSION} from './version.js';
 import {richPreview} from './embeds.js';
+import {instagramMetadataPath,selectInstagramCard} from './instagram-card.js';
 import {TelegramError} from './telegram.js';
 
 const HELP='Paste a public link and I’ll reply with a preview and compact official-site link. After Telegram confirms the reply, I remove the original if it contains only supported links. Messages with other text or media stay. Telegram decides whether to show a preview above the link. Age-restricted, private or login-only posts may not have one. Share only links you have permission to share.\n\nThird-party previews are on by default. /embeds explains the services, /embeds off uses native previews. /clean always uses the original site and keeps your post.\n/optout stops automatic replies and external previews here. /optin resumes automatic replies with native previews.\n/privacy · /report · /deleteme';
 const REPORT='For a copyright, privacy or removal request, message a group admin privately. Give the message date and a reference to the post. Do not send sensitive material here. This command gives instructions and does not file a report.';
 const PRIVATE='Link cleaning is available only in the approved groups. Send /embeds, /optout or /optin inside the group you want to change. Use /privacy, /report or /deleteme here.';
-const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram (Instagram), Embeds.now (Facebook Reels, Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. For Instagram or Facebook share links, the bot may send the cleaned share code to the original site in a header-only request to obtain the post ID. It does not follow the redirect or download the post. The bot cannot check whether a post is public. Age-restricted, private or login-only posts may have no preview; open the official link in the original app.';
+const EMBEDS_INFO='For public posts you are allowed to share, Telegram can request a richer preview from FxInstagram and mBedFX (Instagram), Embeds.now (Facebook Reels, Reddit and TikTok videos) or FxTwitter (X). The service gets the post ID and any selected media position. It may log requests or cache content. Anyone in the group can see the card. For Instagram or Facebook share links, the bot may send the cleaned share code to the original site in a header-only request to obtain the post ID. It does not follow the redirect or download the post. For the first eligible Instagram Reel, the bot requests the public preview HTML from FxInstagram and, if its card is unavailable, mBedFX. It reads only bounded metadata, never the media URLs. A reported age or login restriction is not bypassed; only a cover-only card may be used. The bot cannot check whether a post is public. Age-restricted, private or login-only posts may have no preview; open the official link in the original app.';
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
   ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It never downloads, hosts or uploads media.'],
   ['Sender attribution','Automatic replies can show your Telegram username or first name in the group. Tapping the name opens the original post. The bot honours saved attribution opt-outs and does not store your name or include it in preview URLs.'],
-  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted share-link resolution fails, its rich preview is rejected, or Telegram explicitly rejects or disables the native preview, the original is kept. An explicit disabled-preview result also preserves the original for third-party previews. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
+  ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted share-link resolution fails, a Reel has no usable preview metadata, its resolved or fallback rich preview is rejected, or Telegram explicitly rejects or disables the native preview, the original is kept. An explicit disabled-preview result also preserves the original for third-party previews. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
   ['Your choice','Send /optout in a group to stop automatic replies to your posts there and turn external previews off. Send /optin to resume with native previews. These choices do not change the settings of other members or groups. You can still use /clean for an individual reply with a native preview.'],
   ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
   ['Where links go','The bot cleans URLs locally and replies with compact, clickable official-site links in the same group. For the first Instagram or Facebook share link in an automatic reply with external previews enabled, it may read one redirect header from the original site without following it. If Telegram rejects the rich preview of a resolved Instagram or Facebook share, it can use the direct post URL for the native preview. Telegram may contact the original website to create a preview. External previews are on by default for supported posts in approved groups. Use /embeds off before posting if you prefer the original site. Telegram, the original site and Cloudflare operate under their own privacy policies. Group members may copy or forward a post.'],
   ['External previews',EMBEDS_INFO],
-  ['How to control previews','Send /embeds off in an approved group to use native previews for future automatic replies to your posts there. Send /embeds on to re-enable external previews. Only the first link is eligible. The preview services are fxinstagram.com, r.embeds.now, tt.embeds.now, fb.embeds.now and fxtwitter.com. The preview URL excludes Telegram names, user and group IDs, captions and tracking codes. Opening a preview may connect you to the service. Changes do not erase existing previews or provider caches.'],
+  ['How to control previews','Send /embeds off in an approved group to use native previews for future automatic replies to your posts there. Send /embeds on to re-enable external previews. Only the first link is eligible. The preview services are fxinstagram.com, mbedfx.app, r.embeds.now, tt.embeds.now, fb.embeds.now and fxtwitter.com. The preview URL excludes Telegram names, user and group IDs, captions and tracking codes. Opening a preview may connect you to the service. Changes do not erase existing previews or provider caches.'],
   ['Storage and deletion','New links, names, message bodies and per-user statistics are not added to the bot database. An opt-out stores your Telegram user ID and group ID until you opt back in or delete the preference. An explicit preview preference stores those IDs and either an off marker or the time you enabled previews until you change or delete your preferences. The default does not store a preference. The bot stores approved group IDs for access control, update numbers and delivery states for duplicate prevention, and daily usage totals to manage limits. Hourly cleanup targets delivery records after 24 hours and usage totals after seven days.'],
   ['Earlier versions','Earlier versions saved original posts, user IDs, counts, preferences and media. Cleanup now targets old posts and counts after 24 hours. Old media links have been disabled. Cloudflare removes files on its storage schedule. Cleanup can take longer and database backups may persist for up to seven days on the Free plan.'],
   ['Your controls','Use /deleteme in a private chat with the bot to remove legacy records, opt-outs and external preview choices tied to your Telegram ID. Automatic replies then resume using the current default (external previews for supported posts). Contact a group admin privately to request access, correction, deletion, or to raise an objection. This cannot erase other people’s copies or Telegram chat history. You can also raise a data protection concern with the UK Information Commissioner’s Office.'],
@@ -68,6 +69,10 @@ function facebookShare(link) {
 }
 
 export function privacyNetwork(url,init) {
+  if(init?.method==='GET'&&instagramMetadataPath(url)) {
+    return fetch(url,{method:'GET',redirect:'manual',signal:init.signal,
+      headers:{'User-Agent':'TelegramBot (like TwitterBot)','Accept':'text/html'}});
+  }
   if(init?.method!=='HEAD')return telegramOnly(url,init);
   const share=instagramShare(url)??facebookShare(url);
   if(!share)throw new Error('Unsupported request');
@@ -398,8 +403,10 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
   const share=fbShare||(name==='automatic'&&instagramShare(preview));
   const candidate=name==='automatic'?richPreview(preview):null;
   const enabled=(candidate||share)&&await store.embedsEnabled(chat,msg.from.id,msg.date);
-  const rich=enabled?(candidate??await (fbShare?resolveFacebookShare(preview,env.REQUEST_FETCH):resolveInstagramShare(preview,env.REQUEST_FETCH))):null;
-  let keepReason=share&&enabled&&!rich?'preview_unresolved':null;
+  const resolved=enabled?(candidate??await (fbShare?resolveFacebookShare(preview,env.REQUEST_FETCH):resolveInstagramShare(preview,env.REQUEST_FETCH))):null;
+  const rich=await selectInstagramCard(resolved,env.REQUEST_FETCH);
+  const nativePreview=resolved?.nativeUrl??preview;
+  let keepReason=(share&&enabled&&!rich)||(resolved&&!rich)?'preview_unresolved':null;
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
   const send=(url,body=text)=>tg.send(chat,body,{message_thread_id:msg.message_thread_id,
     ...(compact?{entities:compact.entities}:{}),
@@ -415,10 +422,10 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
       try {sent=await send(rich.url);}
       catch(error) {
         if(!previewRejected(error))throw error;
-        if(share)keepReason='rich_rejected';
-        sent=await send(rich.nativeUrl??preview);
+        if(share||rich.name==='mBedFX')keepReason='rich_rejected';
+        sent=await send(nativePreview);
       }
-    } else sent=await send(preview);
+    } else sent=await send(nativePreview);
   } catch(error) {
     if(!preview||!previewRejected(error))throw error;
     keepReason='preview_rejected';

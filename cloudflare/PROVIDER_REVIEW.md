@@ -582,3 +582,22 @@ The Worker sends at most one official header-only request for the first eligible
 Facebook share, never follows the redirect, and makes no provider requests.
 Other share destinations remain native; no storage or paid services are added.
 Rollback: restore the verified 3.4.5 Worker.
+
+### Instagram Reel metadata fallback (31 December 2026)
+
+The reported Reel `Dhh7nWQIiGi` returned a timeout then HTTP 502 from
+FxInstagram. mBedFX and ig.embeds.now returned matching canonical post
+metadata with cover image only. mBedFX explicitly reported age-restriction
+and the sign-in requirement; Instagramfix reported login restriction,
+and zzinstagram returned an error. The earlier `Dgp27zQpqFh` sample likewise
+returned HTTP 404 from FxInstagram and cover-only metadata from mBedFX.
+The public control `DgrnhZuxR28` returned matching video metadata from
+both FxInstagram and mBedFX; a missing-post control returned no usable card.
+Metadata-only HTML requests used the Telegram crawler user agent; no
+advertised media URLs were fetched. Keep FxInstagram as primary and try
+mBedFX for a missing canonical Reel card only. Do not retry an explicit
+access restriction without a cover. Both requests are limited to 2.5
+seconds and a 32 KiB inspection window; do not follow redirects, store
+metadata, download media or bypass sign-in. Native fallback retains the
+original if neither card is usable. Metadata is not a guarantee of
+Telegram playback or card rendering.
