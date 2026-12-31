@@ -10,6 +10,11 @@ const fixtures=[
     previews:['https://fb.embeds.now/reel/2727954357720978/']},
   {name:'TikTok',post:'https://vm.tiktok.com/ZGdX34HQg/',tracking:'?_t=test',
     previews:['https://tt.embeds.now/v/7708770474159033608.html']},
+  // Audit the remaining rich platforms without posting their content to Telegram.
+  {name:'Reddit',post:'https://redd.it/fcim8n',tracking:'?share_id=test',
+    previews:['https://r.embeds.now/comments/fcim8n/'],metadataOnly:true},
+  {name:'X',post:'https://x.com/i/web/status/2122864712539132270',tracking:'?ref_src=test',
+    previews:['https://fxtwitter.com/i/status/2122864712539132270'],metadataOnly:true},
 ];
 
 async function render(env,chat,me,manual,fixture) {
@@ -22,11 +27,12 @@ async function render(env,chat,me,manual,fixture) {
   const store={finishUpdate:async()=>{},embedsEnabled:async()=>true,showAttribution:async()=>true};
   const command=parseCommand(msg,env,me.username);
   if(command?.name!==(manual?'clean':'automatic'))throw Error('parser');
-  let reply;
+  let reply;const ctx={};
   await handleCommand(command,msg,store,{send:async(target,text,options)=>{
     if(target!==chat||reply)throw Error('destination');
     reply={text,entities:options.entities,link_preview_options:options.link_preview_options};
-  }},env,{});
+  }},env,ctx);
+  if(ctx.previewCheck)throw Error('metadata');
   const card=reply?.link_preview_options;
   if(!card||card.is_disabled!==false||!expectedPreviews.includes(card.url)||
       (!manual&&(!card.show_above_text||!card.prefer_large_media)))throw Error('preview');
@@ -127,7 +133,7 @@ export async function releaseTest(store,env,stamp,proof,budget) {
         report.step='render';
         const clean=await render(testEnv,chat,me,true,fixture);
         const automatic=await render(testEnv,chat,me,false,fixture);
-        await testMessages(tg,chat,me,clean,automatic,report);
+        if(!fixture.metadataOnly)await testMessages(tg,chat,me,clean,automatic,report);
       }
     }
     catch(error) {
@@ -138,10 +144,13 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     return {ok:true,build,mode:'staging'};
   }
   // Production remains read-only, including all fixed metadata and redirect fixtures.
-  const [ig,fb,tt]=fixtures;
+  const [ig,fb,tt,reddit,x]=fixtures;
   const silentEnv={...env,REQUEST_FETCH:async url=>{
-    if(url===ig.previews[0])return new Response('<html><head><meta property="og:url" content="'+ig.post+'">'+
-      '<meta property="og:title" content="Public Reel"><meta property="og:image" content="https://example.com/cover.jpg"></head></html>',
+    const posts=new Map([[ig.previews[0],ig.post],[fb.previews[0],'https://www.facebook.com/reel/2727954357720978/'],
+      [tt.previews[0],'https://www.tiktok.com/@gudsed/video/7708770474159033608'],
+      [reddit.previews[0],reddit.post],[x.previews[0],x.post]]);
+    if(posts.has(url))return new Response('<html><head><meta property="og:url" content="'+posts.get(url)+'">'+
+      '<meta property="og:title" content="Public post"><meta property="og:video" content="https://example.com/video.mp4"></head></html>',
       {headers:{'Content-Type':'text/html'}});
     if(url===fb.post)return new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/'}});
     if(url===tt.post)return new Response(null,{status:301,headers:{Location:'https://www.tiktok.com/@gudsed/video/7708770474159033608'}});

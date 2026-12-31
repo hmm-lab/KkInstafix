@@ -18,6 +18,16 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
       if(request.method==='GET'){
         calls.push({method:'GET',url:request.url});
         if(request.url==='https://fxinstagram.com/reel/Dhh7nWQIiGi/')return new Response(null,{status:502});
+        const cards={
+          'https://fb.embeds.now/reel/2727954357720978/':'https://www.facebook.com/reel/2727954357720978/',
+          'https://tt.embeds.now/v/7708770474159033608.html':'https://www.tiktok.com/@gudsed/video/7708770474159033608',
+          'https://r.embeds.now/comments/fcim8n/':'https://redd.it/fcim8n',
+          'https://fxtwitter.com/i/status/2122864712539132270':'https://x.com/i/web/status/2122864712539132270'
+        };
+        if(cards[request.url])return fault==='reddit-metadata'&&request.url.includes('r.embeds.now')?new Response(null,{status:503}):
+          new Response('<html><head><meta property="og:url" content="'+cards[request.url]+'">'+
+            '<meta property="og:title" content="Public Post"><meta property="og:video" content="https://example.com/video.mp4"></head></html>',
+            {headers:{'Content-Type':'text/html'}});
         assert.equal(request.url,'https://mbedfx.app/ig/reel/Dhh7nWQIiGi/');
         return fault==='instagram-metadata'?new Response(null,{status:502}):new Response(
           '<html><head><meta property="og:url" content="https://www.instagram.com/reel/Dhh7nWQIiGi/">'+
@@ -85,6 +95,7 @@ test('release proof is build-bound, short-lived, and single-use. Only the test b
   assert.deepEqual(f.calls,[]);
   await f.issue();
   assert.deepEqual(await (await f.check()).json(),{ok:true,build,mode:'staging'});
+  assert.ok(f.calls.length<=24);
   assert.equal((await f.check()).status,403);
   await f.issue();
   assert.equal((await f.check()).status,502);
@@ -92,9 +103,8 @@ test('release proof is build-bound, short-lived, and single-use. Only the test b
   assert.ok(f.calls.filter(c=>c.method==='sendMessage').every(c=>c.data.disable_notification&&c.data.chat_id===-101));
   assert.deepEqual(f.deletes(),[{chat_id:-101,message_id:12},{chat_id:-101,message_id:11},{chat_id:-101,message_id:14},{chat_id:-101,message_id:13},{chat_id:-101,message_id:16},{chat_id:-101,message_id:15}]);
   assert.deepEqual(await f.receipt(),{nonce:'tested:'+drill});
-  assert.deepEqual(f.calls.filter(c=>c.method==='GET').map(c=>c.url),['https://fxinstagram.com/reel/Dhh7nWQIiGi/','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/']);
+  assert.deepEqual(f.calls.filter(c=>c.method==='GET').map(c=>c.url),['https://fxinstagram.com/reel/Dhh7nWQIiGi/','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/','https://fb.embeds.now/reel/2727954357720978/','https://tt.embeds.now/v/7708770474159033608.html','https://r.embeds.now/comments/fcim8n/','https://fxtwitter.com/i/status/2122864712539132270']);
   assert.deepEqual(f.calls.filter(c=>c.method==='HEAD').map(c=>c.url),['https://www.facebook.com/share/r/1EhbtyNJnP/','https://vm.tiktok.com/ZGdX34HQg/']);
-  assert.ok(f.calls.length<=24);
 });
 
 test('failed Facebook header lookup stops the drill and leaves no Instagram test messages',async t=>{
@@ -128,6 +138,17 @@ test('expired TikTok share stops the drill and cleans only the preceding confirm
   assert.equal(await f.receipt(),null);
   assert.deepEqual(f.deletes().map(c=>c.message_id),[12,11,14,13]);
   assert.equal(f.calls.filter(c=>c.method==='HEAD').length,2);
+});
+
+test('metadata-only Reddit and X checks are part of staging and must be confirmed without sending their links',async t=>{
+  const f=await fixture(t,{fault:'reddit-metadata'});
+  await f.issue();
+  const response=await f.check();
+  assert.equal(response.status,502);
+  assert.deepEqual(await response.json(),{ok:false,report:{platform:'Reddit',step:'render'}});
+  assert.equal(f.sent.length,6);
+  assert.deepEqual(f.deletes().map(c=>c.message_id),[12,11,14,13,16,15]);
+  assert.equal(await f.receipt(),null);
 });
 
 test('production checks run silently even with two approved groups',async t=>{
