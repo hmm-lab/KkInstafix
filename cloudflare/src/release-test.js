@@ -32,7 +32,10 @@ async function render(env,chat,me,manual,fixture,report) {
     if(target!==chat||reply)throw Error('destination');
     reply={text,entities:options.entities,link_preview_options:options.link_preview_options};
   }},env,ctx);
-  if(ctx.previewCheck) {if(report)report.diagnostic=ctx.previewCheck;throw Error('metadata');}
+  if(ctx.previewCheck) {
+    if(report&&ctx.previewAccessDenied)report.warning='worker_access_denied';
+    else {if(report)report.diagnostic=ctx.previewCheck;throw Error('metadata');}
+  }
   const card=reply?.link_preview_options;
   if(!card||card.is_disabled!==false||!expectedPreviews.includes(card.url)||
       (!manual&&(!card.show_above_text||!card.prefer_large_media))) {
@@ -126,7 +129,7 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     const claimed=await store.stmt('INSERT OR IGNORE INTO release_checks VALUES(?,?,?) RETURNING nonce',
       'testing:'+drill,build,stamp).first();
     if(!claimed)throw Error('already tested');
-    const report={};
+    const report={},warnings=[];
     try {
       const net=budget.network(privacyNetwork);
       const testEnv={...env,REQUEST_FETCH:async(url,init)=>{
@@ -142,14 +145,20 @@ export async function releaseTest(store,env,stamp,proof,budget) {
         const clean=await render(testEnv,chat,me,true,fixture,report);
         const automatic=await render(testEnv,chat,me,false,fixture,report);
         if(!fixture.metadataOnly)await testMessages(tg,chat,me,clean,automatic,report);
+        if(report.warning)warnings.push({platform:fixture.name,reason:report.warning});
+
       }
     }
     catch(error) {
       if(Number.isInteger(error.code))report.telegramCode=error.code;
       return {ok:false,report};
     }
-    await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','tested:'+drill,build,Math.floor(Date.now()/1000)).run();
-    return {ok:true,build,mode:'staging'};
+    // A Worker-level access denial is not proof of missing content. Do not retry
+    // or switch services. The recipient can request its normal Telegram preview.
+    // The managed release gate still requires the separate clean receipt, not
+    // a conditional receipt. Verify denied cards independently before promotion.
+    await store.stmt('INSERT INTO release_checks VALUES(?,?,?)',(warnings.length?'tested_with_warnings:':'tested:')+drill,build,Math.floor(Date.now()/1000)).run();
+    return {ok:!warnings.length,build,mode:'staging',...(warnings.length?{warnings,telegramReceipts:true}:{})};
   }
   // Production remains read-only, including all fixed metadata and redirect fixtures.
   const [ig,fb,tt,reddit,x]=fixtures;

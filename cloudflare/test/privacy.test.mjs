@@ -899,7 +899,7 @@ test('other rich platforms preflight the exact public card and protect the sourc
       assert.equal(success.state,'link_removed');
       assert.deepEqual(cardCalls,[provider]);
       assertCompact(calls[0].data,[official]);
-      for(const response of [url=>otherCard(url,{wrong:true}),()=>new Response(null,{status:404}),()=>new Response(null,{status:403})]) {
+      for(const response of [url=>otherCard(url,{wrong:true}),()=>new Response(null,{status:404})]) {
         cardResponse=response;
         const result=await deliver(msg(official));
         assert.equal(result.state,'preview_unresolved');
@@ -907,6 +907,11 @@ test('other rich platforms preflight the exact public card and protect the sourc
         assert.deepEqual(cardCalls,[provider]);
         assert.equal(calls[0].data.link_preview_options.url,official);
       }
+      cardResponse=()=>new Response(null,{status:403});
+      const denied=await deliver(msg(official));
+      assert.equal(denied.state,'preview_unconfirmed');
+      assert.deepEqual(denied.methods,['sendMessage']);
+      assert.equal(calls[0].data.link_preview_options.url,provider);
       cardResponse=()=>new Response(null,{status:503});
       const result=await deliver(msg(official));
       assert.equal(result.state,'preview_unconfirmed');

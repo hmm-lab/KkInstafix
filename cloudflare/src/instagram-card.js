@@ -64,7 +64,7 @@ async function cardKind(url,matchesCanonical,net,timeout=PRIMARY_CARD_TIMEOUT,al
   let res;
   try {
     res=await net(url,{method:'GET',redirect:'manual',signal:AbortSignal.timeout(timeout)});
-    if([401,403].includes(res.status))return 'restricted';
+    if([401,403].includes(res.status))return 'access_denied';
     if(res.status===429||res.status>=500)return 'unconfirmed';
     if(!res.ok||res.redirected||!/^text\/html(?:;|$)/i.test(res.headers.get('Content-Type')??''))return 'missing';
     const head=await headHtml(res);
@@ -101,7 +101,7 @@ export async function selectInstagramCard(rich,net) {
     canonical===`https://instagram.com/reel/${code}`;
   const status=await cardKind(rich.url,matches,net);
   if(status==='video'||status==='restricted_cover')return rich;
-  if(status==='restricted')return null;
+  if(status==='restricted'||status==='access_denied')return null;
   const url=fallback+code+'/';
   const fallbackStatus=await cardKind(url,matches,net,FALLBACK_CARD_TIMEOUT);
   // If the first service only has an unrestricted still, prefer video from
@@ -135,6 +135,7 @@ export async function checkRichPreview(rich,net) {
   if(['video','cover','restricted_cover','text'].includes(status))return {rich,reason:null};
   // A transient timeout or provider 5xx is not proof Telegram cannot fetch the
   // card. Let it try the existing route once, but keep the original message.
+  if(status==='access_denied')return {rich,reason:'preview_unconfirmed',accessDenied:true};
   if(status==='unconfirmed')return {rich,reason:'preview_unconfirmed'};
   return {rich:null,reason:'preview_unresolved'};
 }

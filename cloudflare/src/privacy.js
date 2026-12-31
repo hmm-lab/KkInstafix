@@ -450,10 +450,11 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
   const candidate=name==='automatic'?richPreview(preview):null;
   const enabled=(candidate||share)&&await store.embedsEnabled(chat,msg.from.id,msg.date);
   const resolved=enabled?(candidate??await (fbShare?resolveFacebookShare(preview,env.REQUEST_FETCH):ttShare?resolveTikTokShare(preview,env.REQUEST_FETCH):resolveInstagramShare(preview,env.REQUEST_FETCH))):null;
-  const {rich,reason}=await checkRichPreview(resolved,env.REQUEST_FETCH);
+  const {rich,reason,accessDenied}=await checkRichPreview(resolved,env.REQUEST_FETCH);
   const nativePreview=resolved?.nativeUrl??preview;
   let keepReason=reason??((share&&enabled&&!rich)||(resolved&&!rich)?'preview_unresolved':null);
   if(reason)ctx.previewCheck=reason;
+  if(accessDenied)ctx.previewAccessDenied=true;
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
   let requestedPreview;
   const send=(url,body=text)=>{

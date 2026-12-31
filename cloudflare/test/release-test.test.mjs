@@ -24,7 +24,7 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
           'https://r.embeds.now/comments/fcim8n/':'https://redd.it/fcim8n',
           'https://fxtwitter.com/i/status/2122864712539132270':'https://x.com/i/web/status/2122864712539132270'
         };
-        if(cards[request.url])return fault==='reddit-metadata'&&request.url.includes('r.embeds.now')?new Response(null,{status:503}):
+        if(cards[request.url])return fault==='facebook-access'&&request.url.includes('fb.embeds.now')?new Response(null,{status:403}):fault==='reddit-metadata'&&request.url.includes('r.embeds.now')?new Response(null,{status:503}):
           new Response('<html><head><meta property="og:url" content="'+cards[request.url]+'">'+
             '<meta property="og:title" content="Public Post"><meta property="og:video" content="https://example.com/video.mp4"></head></html>',
             {headers:{'Content-Type':'text/html'}});
@@ -148,6 +148,17 @@ test('metadata-only Reddit and X checks are part of staging and must be confirme
   assert.deepEqual(await response.json(),{ok:false,report:{platform:'Reddit',step:'render',network:[{method:'GET',status:503}],diagnostic:'preview_unconfirmed'}});
   assert.equal(f.sent.length,6);
   assert.deepEqual(f.deletes().map(c=>c.message_id),[12,11,14,13,16,15]);
+  assert.equal(await f.receipt(),null);
+});
+
+test('Worker provider access denial keeps normal Telegram routing but never records an unconditional staging pass',async t=>{
+  const f=await fixture(t,{fault:'facebook-access'});
+  await f.issue();
+  const response=await f.check();
+  assert.equal(response.status,502);
+  assert.deepEqual(await response.json(),{ok:false,build,mode:'staging',warnings:[{platform:'Facebook',reason:'worker_access_denied'}],telegramReceipts:true});
+  assert.equal(f.sent.length,6);
+  assert.equal(f.deletes().length,6);
   assert.equal(await f.receipt(),null);
 });
 
