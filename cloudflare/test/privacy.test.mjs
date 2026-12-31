@@ -50,7 +50,7 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
 const send=(path,payload,headers={})=>mf.dispatchFetch(origin+path,{method:'POST',
   headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(payload)});
 let db,seq=0;
-const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{id:45,is_bot:false},
+const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{id:45,is_bot:false,username:"TestSender",first_name:"Sam"},
   chat:{type:chat<0?'supergroup':'private',id:chat},...extra});
 const hook=body=>send('/webhook',body,{'X-Telegram-Bot-Api-Secret-Token':secret});
 async function update(message,fields={}) {
@@ -63,10 +63,11 @@ async function update(message,fields={}) {
 }
 function assertCompact(data,urls) {
   assert.doesNotMatch(data.text,/https?:\/\//);
-  assert.deepEqual(data.entities?.map(e=>e.url),urls);
+  assert.deepEqual(data.entities?.filter(e=>e.type==='text_link').map(e=>e.url),urls);
   for(const e of data.entities) {
+    if(e.type==='italic')continue;
     assert.equal(e.type,'text_link');
-    assert.match(data.text.slice(e.offset,e.offset+e.length),/^Open on [A-Za-z]+(?: \(\d+\))?$/);
+    assert.match(data.text.slice(e.offset,e.offset+e.length),/^(?:Open on [A-Za-z]+|@[A-Za-z0-9_]+)(?: \(\d+\))?$/);
   }
 }
 const count=async table=>(await db.prepare('SELECT COUNT(*) AS n FROM '+table).first()).n;
@@ -168,7 +169,7 @@ test('automatic extraction handles UTF-16 captions, bare links, punctuation, dup
   const result=await update(msg(undefined,-101,{caption,photo:[{file_id:'do-not-download'}],
     caption_entities:[{type:'url',offset:prefix.length,length:a.length},{type:'url',offset:caption.indexOf(b),length:b.length}]}));
   assertCompact(result,[a,b]);
-  assert.equal(result.text,'Open on X\nOpen on Instagram');
+  assert.equal(result.text,'Open on X\nShared by @TestSender');
   assert.equal(result.link_preview_options.url,'https://fxtwitter.com/i/status/987');
   const r=await update(msg('('+a+'), '+a+'?s=1\n'+b.slice(8)+'?igsh=secret'));
   assertCompact(r,[a,b]);
@@ -181,7 +182,7 @@ test('compact layout distinguishes multiple same-platform links and retains thei
   const c='https://youtu.be/AbC123?t=44';
   const r=await update(msg(a+' '+b+' '+c));
   assertCompact(r,[a,b,c]);
-  assert.equal(r.text,'Open on Instagram (1)\nOpen on Instagram (2)\nOpen on YouTube');
+  assert.equal(r.text,'Shared by @TestSender (1)\nShared by @TestSender (2)\nOpen on YouTube');
   assert.equal(r.link_preview_options.show_above_text,true);
   assert.equal(r.link_preview_options.url,'https://fxinstagram.com/reel/Dgp27zQpqFh/');
   const manual=await update(msg('/clean '+a+' '+b+' '+c));
@@ -383,7 +384,7 @@ test('only a confirmed automatic replacement removes the sender’s link-only me
     const {methods,state,body}=await deliver(source);
     assert.deepEqual(methods,['sendMessage','deleteMessage']);
     assertCompact(calls[0].data,[clean]);
-    assert.equal(calls[0].data.text,'Open on Instagram');
+    assert.equal(calls[0].data.text,'Shared by @TestSender');
     assert.equal(calls[0].data.reply_parameters.message_id,source.message_id);
     assert.equal(calls[0].data.message_thread_id,7);
     assert.deepEqual(calls[1].data,{chat_id:chat,message_id:72});
@@ -395,7 +396,7 @@ test('only a confirmed automatic replacement removes the sender’s link-only me
   const multi=msg('  '+raw+'\n'+second+'  ', -101,{chat:{id:-101,type:'group'}});
   assert.deepEqual((await deliver(multi)).methods,['sendMessage','deleteMessage']);
   assertCompact(calls[0].data,[clean,second]);
-  assert.equal(calls[0].data.text,'Open on Instagram\nOpen on YouTube');
+  assert.equal(calls[0].data.text,'Shared by @TestSender\nOpen on YouTube');
   assert.deepEqual(calls[1].data,{chat_id:-101,message_id:11});
 });
 
@@ -425,6 +426,51 @@ test('preserves originals with any surrounding text, partial links, media, capti
   assert.deepEqual((await deliver(msg(raw))).methods,[]);
   await update(msg('/optin'));
   await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();
+});
+
+test('Instagram credits the Telegram sender and links only their name to the cleaned post',async()=>{
+  const post='https://www.instagram.com/creator/reel/ReelSample9/';
+  const source=msg(post+'?igsh=tracking',-101,{from:{id:45,username:'real_sender',first_name:'Sam'}});
+  const result=await deliver(source);
+  const sent=calls[0].data;
+  assert.equal(sent.text,'Shared by @real_sender');
+  assert.deepEqual(sent.entities,[
+    {type:'italic',offset:0,length:sent.text.length},
+    {type:'text_link',offset:10,length:'@real_sender'.length,url:post}
+  ]);
+  assert.equal(sent.link_preview_options.show_above_text,true);
+  assert.equal(sent.link_preview_options.url,'https://fxinstagram.com/reel/ReelSample9/');
+  assert.deepEqual(result.methods,['sendMessage','deleteMessage']);
+  for(const change of [m=>({...m,text:'Shared by @fake_sender'}),
+    m=>({...m,entities:[m.entities[0]]}),
+    m=>({...m,entities:[m.entities[0],{...m.entities[1],url:'https://example.com/'}]})])
+    assert.deepEqual((await deliver(source,{change})).methods,['sendMessage']);
+  const manual=await update({...source,text:'/clean '+source.text});
+  assert.equal(manual.text,post);
+  assert.equal(manual.entities,undefined);
+});
+
+test('Instagram first-name fallback keeps emoji offsets and respects hidden attribution',async()=>{
+  const post='https://instagram.com/p/PostSample8/',other='https://youtu.be/AbC123';
+  const from={id:78,first_name:'Ana 🦊',last_name:'Private'};
+  const r=await update(msg(post+' '+other,-101,{from}));
+  assert.equal(r.text,'Shared by Ana 🦊\nOpen on YouTube');
+  assert.deepEqual(r.entities.filter(e=>e.type==='text_link').map(e=>[r.text.slice(e.offset,e.offset+e.length),e.url]),
+    [['Ana 🦊',post],['Open on YouTube',other]]);
+  for(const first_name of ['https://evil.example/','@other_user','  '])
+    assert.equal((await update(msg(post,-101,{from:{id:78,first_name}}))).text,'Open on Instagram');
+  await db.prepare("INSERT INTO user_settings VALUES(78,0,'attribution','0')").run();
+  try {
+    assert.equal((await update(msg(post,-101,{from}))).text,'Open on Instagram');
+    await db.prepare("INSERT INTO user_settings VALUES(78,-101,'attribution','1')").run();
+    assert.equal((await update(msg(post,-101,{from}))).text,'Shared by Ana 🦊');
+    assert.equal((await update(msg(post,-102,{from}))).text,'Open on Instagram');
+    await db.prepare("INSERT INTO chat_settings(chat_id,sender_mode) VALUES(-101,'none')").run();
+    assert.equal((await update(msg(post,-101,{from}))).text,'Open on Instagram');
+  } finally {
+    await db.prepare("DELETE FROM user_settings WHERE user_id=78").run();
+    await db.prepare("DELETE FROM chat_settings WHERE chat_id=-101").run();
+  }
 });
 
 test('uncertain, mismatched and edited reply receipts cannot trigger deletion',async()=>{
@@ -494,7 +540,7 @@ test('when rich and native previews are both rejected, send the official link on
     {is_disabled:false,url:raw,prefer_large_media:true,show_above_text:true},{is_disabled:true}]);
   assert.match(calls[2].data.text,/Preview unavailable/);
   assertCompact(calls[2].data,[raw]);
-  assert.ok(calls[2].data.text.startsWith('Open on Instagram'));
+  assert.ok(calls[2].data.text.startsWith('Shared by @TestSender'));
   assert.equal(state,'preview_rejected');
   assert.equal((await (await hook(body)).json()).duplicate,true);
   assert.equal(calls.length,3);

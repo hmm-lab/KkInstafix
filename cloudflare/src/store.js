@@ -78,6 +78,16 @@ export class Store {
       user,chat,EMBED_CONSENT,String(stamp),chat,user).first();
     return !!row;
   }
+  async showAttribution(chat,user) {
+    // Keep legacy per-chat overrides ahead of private defaults. Never store names.
+    const row=await this.stmt(`SELECT
+      (SELECT value FROM user_settings WHERE user_id=? AND chat_id IN (0,?) AND key='attribution'
+        ORDER BY CASE WHEN chat_id=0 THEN 1 ELSE 0 END LIMIT 1) AS credit,
+      (SELECT sender_mode FROM chat_settings WHERE chat_id=?) AS mode,
+      (SELECT value FROM user_settings WHERE user_id=? AND chat_id=? AND key='sender_mode') AS personal`,
+      user,chat,chat,user,chat).first();
+    return !!row&&(row.credit===null||row.credit==='1')&&row.mode!=='none'&&row.personal!=='none';
+  }
   async embedsEnabled(chat,user,stamp) {
     const row=await this.stmt('SELECT (SELECT value FROM user_settings WHERE user_id=? AND chat_id=? AND key=?) AS value '+
       'WHERE NOT EXISTS(SELECT 1 FROM optout_users WHERE chat_id=? AND user_id=?)',

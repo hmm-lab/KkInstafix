@@ -1,10 +1,14 @@
 # KkInstafix on Cloudflare
 
-## Version 3.4.3
+## Version 3.4.4
 
 The production entry point is `src/worker.js`. It accepts commands and visible post links in approved groups. It discards unrelated messages before database admission. For eligible posts the Worker checks the sender’s group preference, claims the update once and sends a reply with compact clickable labels for cleaned HTTPS links. Telegram is asked to display the first preview above the labels. Manual /clean keeps copyable raw URLs. For an eligible Instagram share link, the Worker reads one redirect header from Instagram without following it. It never inspects media or checks post visibility. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
 An `/optout` records the sender ID and group ID in the existing preference tables and turns external previews off. `/optin` removes the opt-out. An explicit `/clean` uses the original site regardless of preferences. The bot honours existing group pauses and muted senders for automatic replies. A confirmed private `/deleteme` clears legacy records, opt-outs and preview choices, restoring the current default. No new post bodies, links, media or per-user usage statistics are stored.
+
+## Instagram sender credit
+
+Automatic Instagram replies use italic *Shared by @username* with the name linked to the cleaned Instagram URL. The fallback is a safe Telegram first name, then a neutral platform label. One extra indexed D1 query per eligible Instagram message checks existing attribution and sender settings. A hidden credit keeps the platform label. No names are stored or included in preview requests. No additional HTTP requests or schema changes are required. Restore the 3.4.3 Worker to revert the label change.
 
 ## Link-only replacement
 

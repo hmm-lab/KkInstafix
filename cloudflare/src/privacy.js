@@ -10,6 +10,7 @@ const EMBEDS_INFO='For public posts you are allowed to share, Telegram can reque
 const POLICY=[
   ['Who runs this bot','KkInstafix is a private link cleaner run for approved Telegram groups. Contact a group admin privately to reach the operator.'],
   ['Automatic replies','In approved groups the bot replies to supported public post links by default. Share only links you are entitled to share. It never downloads, hosts or uploads media.'],
+  ['Instagram attribution','Automatic Instagram replies can show your Telegram username or first name in the group. Tapping the name opens the Instagram post. The bot honours saved attribution opt-outs and does not store your name or include it in preview URLs.'],
   ['Link-only messages','After Telegram confirms an automatic reply containing all the cleaned links, the bot can permanently delete the original link-only message. Messages with other text, unsupported links, captions or media stay in place. If an attempted Instagram share-link resolution fails, its rich preview is rejected, or Telegram explicitly rejects or disables the native preview, the original is kept. An explicit disabled-preview result also preserves the original for third-party previews. The bot keeps no copy for undo. Use /optout before posting to keep your originals, or use /clean for a manual reply.'],
   ['Your choice','Send /optout in a group to stop automatic replies to your posts there and turn external previews off. Send /optin to resume with native previews. These choices do not change the settings of other members or groups. You can still use /clean for an individual reply with a native preview.'],
   ['What is processed','Telegram may deliver ordinary group messages, captions, sender details, chat IDs and replies to a Cloudflare Worker. It checks the group and looks for commands or supported visible links, discarding unrelated updates. For matching posts it uses your Telegram ID to check your preference and message and group IDs to reply. It can read a link from your own message when you reply to it with /clean.'],
@@ -214,7 +215,16 @@ function linkOnly(msg,links) {
 
 // The caption stays compact; the full cleaned destination is a Telegram
 // text_link, never the third-party preview URL. Use labels from allowlisted hosts.
-function compactLinks(links) {
+function senderCredit(from) {
+  if(typeof from.username==='string'&&/^[a-zA-Z0-9_]{1,32}$/.test(from.username))return '@'+from.username;
+  if(typeof from.first_name!=='string')return '';
+  const first=from.first_name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,' ')
+    .replace(/\s+/gu,' ').trim();
+  // Avoid turning user-supplied URLs or account-like display names into labels.
+  return first.length<=96&&!/[.@:/\\<>]/.test(first)&&/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(first)?first:'';
+}
+
+async function compactLinks(links,msg,store) {
   const names={
     'instagram.com':'Instagram','reddit.com':'Reddit','old.reddit.com':'Reddit','new.reddit.com':'Reddit','redd.it':'Reddit',
     'youtube.com':'YouTube','m.youtube.com':'YouTube','music.youtube.com':'YouTube','youtu.be':'YouTube',
@@ -227,15 +237,21 @@ function compactLinks(links) {
     'deviantart.com':'DeviantArt','weibo.com':'Weibo','kick.com':'Kick',
   };
   const platforms=links.map(url=>names[new URL(url).hostname.replace(/^www\./,'')]??'original site');
+  let credit=platforms.includes('Instagram')?senderCredit(msg.from):'';
+  if(credit&&!await store.showAttribution(msg.chat.id,msg.from.id))credit='';
   let text='';
-  const entities=links.map((url,i)=>{
+  const entities=[];
+  links.forEach((url,i)=>{
     if(i)text+='\n';
     const platform=platforms[i];
     const repeated=platforms.filter(p=>p===platform).length>1;
-    const label='Open on '+platform+(repeated?' ('+(platforms.slice(0,i+1).filter(p=>p===platform).length)+')':'');
-    const entity={type:'text_link',offset:text.length,length:label.length,url};
-    text+=label;
-    return entity;
+    const suffix=repeated?' ('+(platforms.slice(0,i+1).filter(p=>p===platform).length)+')':'';
+    const attributed=platform==='Instagram'&&credit;
+    const prefix=attributed?'Shared by ':'';
+    const label=(attributed?credit:'Open on '+platform)+suffix;
+    if(attributed)entities.push({type:'italic',offset:text.length,length:prefix.length+label.length});
+    entities.push({type:'text_link',offset:text.length+prefix.length,length:label.length,url});
+    text+=prefix+label;
   });
   return {text,entities};
 }
@@ -302,7 +318,7 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
   if(name==='automatic'||name==='clean') {
     const links=name==='automatic'?command.links:cleanLinks(command,msg);
     if(links) {
-      compact=name==='automatic'?compactLinks(links):null;
+      compact=name==='automatic'?await compactLinks(links,msg,store):null;
       text=compact?.text??links.join('\n');preview=links[0];
     }
     else text='Send /clean with up to 8 supported public post URLs, or reply to your own plain link. Private, hidden, shortened and unsupported links cannot be resolved.';
