@@ -450,6 +450,18 @@ test('Instagram credits the Telegram sender and links only their name to the cle
   assert.equal(manual.entities,undefined);
 });
 
+test('Telegram split italics still require the exact name, link and full credit',async()=>{
+  const source=msg('https://instagram.com/reel/Example8/');
+  const split=(a,b,patch={})=>m=>{
+    const [style,link]=m.entities;
+    return {...m,entities:[{...style,length:a},{...link,...patch},{...style,offset:b,length:m.text.length-b}]};
+  };
+  for(const change of [split(9,10),split(10,10)])
+    assert.equal((await deliver(source,{change})).state,'link_removed');
+  for(const change of [split(8,10),split(10,11),split(10,10,{offset:9}),split(10,10,{url:'https://example.com/'})])
+    assert.deepEqual((await deliver(source,{change})).methods,['sendMessage']);
+});
+
 test('Instagram first-name fallback keeps emoji offsets and respects hidden attribution',async()=>{
   const post='https://instagram.com/p/PostSample8/',other='https://youtu.be/AbC123';
   const from={id:78,first_name:'Ana 🦊',last_name:'Private'};

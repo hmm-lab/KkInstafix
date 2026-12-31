@@ -1,6 +1,6 @@
 # KkInstafix on Cloudflare
 
-## Version 3.4.4
+## Version 3.4.5
 
 The production entry point is `src/worker.js`. It accepts commands and visible post links in approved groups. It discards unrelated messages before database admission. For eligible posts the Worker checks the sender’s group preference, claims the update once and sends a reply with compact clickable labels for cleaned HTTPS links. Telegram is asked to display the first preview above the labels. Manual /clean keeps copyable raw URLs. For an eligible Instagram share link, the Worker reads one redirect header from Instagram without following it. It never inspects media or checks post visibility. Retired `/saved/` URLs return HTTP 410 even if storage is accidentally attached.
 
@@ -12,7 +12,7 @@ Automatic Instagram replies use italic *Shared by @username* with the name linke
 
 ## Link-only replacement
 
-The Worker sends the compact cleaned reply first. Every label is a Telegram text_link entity pointing to its original destination, never its preview service. Duplicate platform labels are numbered. It permits a single deletion attempt only for new automatic posts consisting entirely of supported plain URLs. It checks every token and requires the Telegram receipt to match the bot, chat, source message, sender and exact label text and all text_link offsets, lengths and cleaned official URLs. A missing, changed or edited source snapshot prevents deletion. Commands, media, captions, mixed text, extra unsupported links and past history stay untouched. When Telegram explicitly marks the accepted reply’s preview disabled, keep the source. Missing preview options alone do not prove failure. A confirmed text reply can still be enough to remove the source when the app renders no card. For an Instagram share link where resolution fails or Telegram rejects the rich preview, or whenever Telegram explicitly rejects the native preview, keep the original.
+The Worker sends the compact cleaned reply first. Every label is a Telegram text_link entity pointing to its original destination, never its preview service. Duplicate platform labels are numbered. Telegram can return separate italic spans for the credit prefix and name. The receipt must still match each exact destination, link offset and name. The staging check accepts the fixed FxInstagram preview URL with or without its trailing slash. This exception applies only to the preview service. Failed staging checks report comparison flags and cleanup results without exposing Telegram messages. It permits a single deletion attempt only for new automatic posts consisting entirely of supported plain URLs. It checks every token and requires the Telegram receipt to match the bot, chat, source message, sender and exact label text and all text_link offsets, lengths and cleaned official URLs. A missing, changed or edited source snapshot prevents deletion. Commands, media, captions, mixed text, extra unsupported links and past history stay untouched. When Telegram explicitly marks the accepted reply’s preview disabled, keep the source. Missing preview options alone do not prove failure. A confirmed text reply can still be enough to remove the source when the app renders no card. For an Instagram share link where resolution fails or Telegram rejects the rich preview, or whenever Telegram explicitly rejects the native preview, keep the original.
 
 The durable sending claim prevents duplicate replies and deletion retries. The delivery state records `link_removed`, `delete_denied` or `delete_unconfirmed` without saving post content. When an automatic reply preserves its source for a preview issue, the same state column records `preview_unresolved` (share lookup failed), `rich_rejected` (a resolved share needed a native fallback), `preview_rejected` (native preview rejected) or `preview_disabled` (Telegram explicitly disabled an otherwise accepted preview). These are terminal states. No URL, Telegram response or user identity is stored with them. A timeout can leave the result unknown. The bot cannot restore a deleted source.
 
@@ -41,13 +41,17 @@ Automatic mode requires one or two configured groups. The public `approved_group
 
 Run `npm ci --prefix cloudflare`, `npm run build --prefix cloudflare`, `npm test --prefix cloudflare`, the Python tests, `python tools/check_release.py --base origin/main` and `python tools/release_cloudflare.py --dry-run`. Only deploy the tested `dist/worker.js`. The legacy fixture exists for offline regression tests and has no production switch.
 
-The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Test a public post from a sender with no preference, then repeat with `/embeds off`, a second sender, and `/embeds on`. Verify a single reply with the official link. Test `/optout` and `/optin`. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `default-on` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
+The managed release script checks bot identity, the webhook, group permissions and both reply formats automatically. Production uses only read-only Telegram calls. The staging drill uses @KkInstafixTest_bot on the configured staging Worker, with a single approved group matching the release chat. It sends a cleaned public reel URL followed by a quiet reply pointing back to the original post. It checks Telegram’s returned text, entities, preview options and reply target. Cleanup attempts only IDs confirmed as this bot’s own messages during that request. A timeout may leave a test message behind. Check the test group if cleanup fails.
+
+Each run needs a fresh five-minute D1 ticket tied to the build. The endpoint accepts no destination or content parameters. A staging claim prevents duplicate sends during the 24-hour receipt retention period. The test uses up to seven Telegram calls on staging, creates no real delivery records and does not change anyone’s settings. The staging workflow still requires scheduled cleanup and a verified rollback. The checks cannot observe client playback or prove delivery of a human webhook. Use `--manual-telegram` for direct webhook verification when troubleshooting. Revert the Worker and release script together to 3.4.4 to restore manual checks. No schema change is needed.
+
+Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `default-on` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
 
 For a one-time Telegram delivery check, an operator with D1 access can insert a `release_checks` row with nonce `check-delivery:<full release SHA>`, the matching build and current Unix timestamp. The next hourly cleanup consumes a matching request less than one hour old. It checks the bot's own membership, privacy flag and webhook, without messaging any group. A `delivery:` receipt contains aggregate results only. Actual preview rendering still depends on Telegram and the original site.
 
 For immediate verification, generate a random 32-byte value and encode it in lowercase hex. Insert `verify-delivery:<SHA-256 of the hex string>` as the nonce, with the current build and timestamp. Within five minutes, POST to `/admin/check-delivery` with that single-use value as a bearer token. Only the operator's D1 receipt shows the aggregate results, including the number of approved groups in which the bot reports the deletion right. No Telegram message is sent or removed by either check.
 
-Test a link-only message and then a link with a caption in staging. Verify large preview above the compact clickable label, that tapping it opens the cleaned official URL, and that a multi-link reply includes every destination. Verify manual /clean still returns full URLs. Only the first should be replaced. Check `remove_original` is `confirmed-link-only` on `/health`. Record the current deployment and version before promotion. Roll back to 3.2.0 to stop new deletions while retaining preview preferences. Recheck health and privacy after rollback. Previously deleted messages cannot be recovered.
+For optional visual diagnostics, test a link-only message and then a link with a caption in staging. Verify large preview above the compact clickable label, that tapping it opens the cleaned official URL, and that a multi-link reply includes every destination. Verify manual /clean still returns full URLs. Only the first should be replaced. Check `remove_original` is `confirmed-link-only` on `/health`. Record the current deployment and version before promotion. Roll back to 3.2.0 to stop new deletions while retaining preview preferences. Recheck health and privacy after rollback. Previously deleted messages cannot be recovered.
 
 <details>
 <summary>Historical 2.x runbook. Obsolete permissions, release drills and storage settings appear below.</summary>
@@ -587,33 +591,10 @@ inheritance before making schema changes. It records migration names and
 checksums in D1. Migration
 `0006-restore-and-release-safety.sql` adds the chat index and two receipt tables,
 with no data backfill. Upload and activation use distinct Cloudflare API calls.
-When each deployment job prints a one-time `/releasecheck` command, send it as
-a human user from that target's configured Telegram chat. Check the bot reply
-for the nonce and build. The job verifies its receipt through admin status.
-
-For staging, prepare synthetic settings in the disposable chat before starting
-the workflow. For example, run this against the **staging D1 database** in the
-Cloudflare dashboard, substituting that chat's numeric ID for `-123456789`.
-
-```sql
-WITH RECURSIVE ids(id) AS (
-  VALUES(8000000000)
-  UNION ALL SELECT id + 1 FROM ids WHERE id < 8000000499
-)
-INSERT OR REPLACE INTO user_settings (user_id, chat_id, key, value)
-SELECT id, -123456789, 'sender_mode', 'first_name' FROM ids;
-```
-
-After the staging Telegram check, run `/export` as an admin and verify that
-the file is between 32 and 64 KiB. Change one setting in the disposable chat,
-reply to the exported file with `/import`, and compare the following export
-with the original, including the changed setting and synthetic rows. Record
-the comparison for the production reviewer. The Worker writes a staging
-receipt atomically with the complete restore. It writes a separate receipt
-after a scheduled invocation finishes cleanup and records a provider probe.
-The workflow waits up to 75 minutes for these receipts for the same staging
-deployment. CI also checks that low available write allowance leaves settings
-intact and that replay after a delivery failure preserves later edits.
+The release script requests a one-time automatic Telegram check. On staging it
+requires a successful bot reply and cleanup, then waits for the scheduled
+cleanup receipt for the same build and drill. Only manual diagnostics ask
+for a human `/releasecheck` and staging `/clean` message.
 
 Staging rolls back to the previous version and verifies the returned rollback
 deployment ID and version before publishing its evidence. A failed candidate

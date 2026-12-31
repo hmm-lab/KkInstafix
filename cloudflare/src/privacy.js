@@ -256,14 +256,37 @@ async function compactLinks(links,msg,store) {
   return {text,entities};
 }
 
+// Telegram may split an italic line at the clickable name and trim the
+// preceding space. Accept only the whole span or that exact two-part form.
+// Links still have to match in order, including their UTF-16 ranges and URLs.
+export function matchesCompactReceipt(sent,expected) {
+  if(sent?.text!==expected.text||!Array.isArray(sent.entities)||
+      sent.entities.length>expected.entities.length*2)return false;
+  const links=sent.entities.filter(e=>e?.type==='text_link');
+  const styles=sent.entities.filter(e=>e?.type==='italic'&&e.url===undefined);
+  if(links.length+styles.length!==sent.entities.length)return false;
+  let i=0,j=0;
+  for(const want of expected.entities) {
+    if(want.type==='text_link') {
+      const link=links[i++];
+      if(link?.url!==want.url||link.offset!==want.offset||link.length!==want.length)return false;
+    } else {
+      const style=styles[j++];
+      if(style?.offset!==want.offset)return false;
+      if(style.length===want.length)continue;
+      const prefix='Shared by '.length,name=styles[j++];
+      if((style.length!==prefix&&style.length!==prefix-1)||
+          name?.offset!==want.offset+prefix||name.length!==want.length-prefix)return false;
+    }
+  }
+  return i===links.length&&j===styles.length;
+}
+
 function confirmedReplacement(msg,links,sent,botId,expected) {
   const source=sent?.reply_to_message;
   if(!Number.isSafeInteger(msg.message_id)||msg.message_id<=0||!Number.isSafeInteger(sent?.message_id)||
       sent.message_id<=0||sent.message_id===msg.message_id||sent.chat?.id!==msg.chat.id||
-      !sent.from?.is_bot||sent.from.id!==botId||sent.text!==expected.text||
-      !Array.isArray(sent.entities)||sent.entities.length!==expected.entities.length||
-      !sent.entities.every((e,i)=>{const want=expected.entities[i];return e.type===want.type&&e.url===want.url&&
-        e.offset===want.offset&&e.length===want.length;})||
+      !sent.from?.is_bot||sent.from.id!==botId||!matchesCompactReceipt(sent,expected)||
       (msg.is_topic_message&&sent.message_thread_id!==msg.message_thread_id))return false;
   // Telegram returns the replied-to message in the send receipt. Require a
   // matching, unedited snapshot immediately before the single deletion attempt.

@@ -2,7 +2,7 @@
 
 ![tests](https://github.com/hmm-lab/kkinstafix/actions/workflows/tests.yml/badge.svg)
 
-KkInstafix **3.4.4** automatically cleans public post links in approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
+KkInstafix **3.4.5** automatically cleans public post links in approved Telegram groups. Paste a supported link and the bot replies in the same conversation. Once Telegram confirms the replacement, the bot removes the original link-only message.
 
 ## How to use it
 
@@ -35,7 +35,7 @@ Group admins should notify members of the default and how to disable it before s
 
 If Instagram cannot resolve a share code, the bot keeps the original and asks Telegram to preview the official share link. If the code resolved and Telegram rejects the rich preview, the bot uses the direct Instagram post for the native preview and keeps the original. The compact label still opens the cleaned link you shared. If Telegram explicitly rejects a native preview, the bot sends the official link without a card, explains that the preview is unavailable when space permits, and keeps the original. It does not retry uncertain or successful sends. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
-Use a separate bot for Telegram tests. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
+Routine release checks run automatically. The staging bot sends two quiet messages in its dedicated test group and removes its own test messages. Production checks send nothing. A successful check confirms the reply format, Instagram destination and preview position. Video playback still depends on Telegram and the post. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 
 <details>
 <summary>Archived 2.x behaviour and Python reference. Do not follow these instructions for 3.x.</summary>

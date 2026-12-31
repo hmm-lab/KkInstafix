@@ -76,6 +76,7 @@ class FakeClient:
         self.upload_fails = False
         self.receipt = {'confirmed': True, 'build': BUILD}
         self.build = BUILD
+        self.probe = {'ok': True, 'build': BUILD, 'mode': 'silent'}
 
     def current(self):
         return self.active
@@ -86,7 +87,7 @@ class FakeClient:
     def check_inherited_bindings(self):
         return True
 
-    def request(self, method, path, body=None, content_type=None, public=False, legacy=False):
+    def request(self, method, path, body=None, content_type=None, public=False, legacy=False, *, proof=None):
         self.calls.append((method, path, body))
         if path == '/health':
             return {'version': '2.4.1', **self.health, **({'build': self.build} if self.active == NEW else {})}
@@ -95,6 +96,11 @@ class FakeClient:
             return {'active': True, 'bindings_ready': True, 'bot': self.bot,
                     'build': self.build if self.active == NEW else None,
                     'webhook': {'url': CONFIG['url'] + '/webhook', 'pending_update_count': 0}}
+        if path == '/admin/release-test':
+            assert public and method == 'POST' and proof and len(proof) == 64
+            digest = release.sha256(proof.encode()).hexdigest()
+            assert self.query(f"SELECT build FROM release_checks WHERE nonce='verify-release:{digest}'") == [[{'build': BUILD}]]
+            return self.probe
         if path.startswith('/admin/status?release_check='):
             return self.receipt
         if method == 'POST' and path.endswith('/versions?bindings_inherit=strict'):
@@ -132,7 +138,9 @@ def test_release_records_the_returned_ids_and_requires_a_telegram_receipt(tmp_pa
     assert result['build'] == BUILD
     assert artifact['previous'] == OLD
     assert artifact['candidate'] == NEW
-    assert any(path.startswith('/admin/status?release_check=') for _, path, _ in client.calls)
+    assert result['telegram_check'] == 'silent'
+    assert sum(path == '/admin/release-test' for _, path, _ in client.calls) == 1
+    assert not any(path.startswith('/admin/status?release_check=') for _, path, _ in client.calls)
     assert client.query(f'SELECT COUNT(*) AS n FROM {LEDGER}')[0][0]['n'] == len(MIGRATIONS)
     assert '7654321' not in json.dumps(artifact)
 
@@ -227,7 +235,7 @@ def test_missing_telegram_receipt_rolls_back_the_owned_candidate(tmp_path):
     client = FakeClient()
     client.receipt = {}
     with pytest.raises(release.ReleaseError, match='Telegram webhook update'):
-        deploy(client, tmp_path, timeout=0)
+        release.deploy(client, 'bundle', '2.4.1', BUILD, SCHEMA, MIGRATIONS, tmp_path / 'manual.json', 0, manual=True)
     assert client.active == RESTORED
 
 
@@ -242,6 +250,7 @@ def test_failed_version_upload_leaves_d1_untouched(tmp_path):
 
 def test_staging_artifact_records_checks_digest_and_verified_rollback(tmp_path, monkeypatch):
     client = FakeClient()
+    client.probe['mode'] = 'staging'
     evidence = {'clean': 123, 'cron': 124}
     monkeypatch.setattr(release, 'staging_drill', lambda *args: evidence)
     path = tmp_path / 'staging.json'
@@ -342,3 +351,21 @@ def test_release_version_guard_catches_missing_documentation(tmp_path, monkeypat
 def test_release_rejects_an_accidental_paid_size_cpu_allowance():
     with pytest.raises(release.ReleaseError, match='Free-tier policy'):
         release.metadata({**CONFIG, 'limits': {'cpu_ms': 30000}}, BUILD)
+
+
+@pytest.mark.parametrize('bad', [{}, {'ok': False}, {'build': 'b' * 40}, {'mode': 'staging'}])
+def test_bad_automated_receipt_rolls_back_without_reposting(tmp_path, bad):
+    client = FakeClient()
+    client.probe = {**client.probe, **bad} if bad else {}
+    with pytest.raises(release.ReleaseError, match='Automatic Telegram check failed'):
+        deploy(client, tmp_path)
+    assert client.active == RESTORED
+    assert sum(path == '/admin/release-test' for _, path, _ in client.calls) == 1
+
+
+def test_staging_waits_for_bot_test_and_cron_for_this_build():
+    client = FakeClient()
+    client.active = NEW
+    drill = 'f' * 32
+    client.query(f"INSERT INTO release_checks VALUES ('tested:{drill}','{BUILD}',111),('cron:{drill}','{BUILD}',112)")
+    assert release.staging_drill(client, NEW, BUILD, drill, 5, 'tested') == {'clean': 111, 'cron': 112}
