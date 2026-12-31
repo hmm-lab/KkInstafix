@@ -1,20 +1,22 @@
-import {approvedChats,parseCommand,handleCommand,telegramOnly,privacyNetwork,matchesCompactReceipt} from './privacy.js';
+import {approvedChats,parseCommand,handleCommand,telegramOnly,privacyNetwork,matchesCompactReceipt,matchesPreviewUrl} from './privacy.js';
 import {TelegramClient} from './telegram.js';
 import {unseal} from './security.js';
 
 // Fixed input only. Never accept a chat, post, sender or message ID from HTTP.
-const post='https://www.instagram.com/reel/Dhh7nWQIiGi/';
-const preview='https://fxinstagram.com/reel/Dhh7nWQIiGi/';
-const backup='https://mbedfx.app/ig/reel/Dhh7nWQIiGi/';
+const fixtures=[
+  {name:'Instagram',post:'https://www.instagram.com/reel/Dhh7nWQIiGi/',tracking:'?igsh=test',
+    previews:['https://fxinstagram.com/reel/Dhh7nWQIiGi/','https://mbedfx.app/ig/reel/Dhh7nWQIiGi/']},
+  {name:'Facebook',post:'https://www.facebook.com/share/r/1EhbtyNJnP/',tracking:'?mibextid=test',
+    previews:['https://fb.embeds.now/reel/2727954357720978/']},
+  {name:'TikTok',post:'https://vm.tiktok.com/ZGdX34HQg/',tracking:'?_t=test',
+    previews:['https://tt.embeds.now/v/7708770474159033608.html']},
+];
 
-const facebookPost='https://www.facebook.com/share/r/1EhbtyNJnP/';
-const facebookPreview='https://fb.embeds.now/reel/2727954357720978/';
-
-async function render(env,chat,me,manual,facebook=false) {
-  const official=facebook?facebookPost:post;
-  const expectedPreviews=manual?[official]:facebook?[facebookPreview]:[preview,backup];
+async function render(env,chat,me,manual,fixture) {
+  const official=fixture.post;
+  const expectedPreviews=manual?[official]:fixture.previews;
   const msg={message_id:1,date:Math.floor(Date.now()/1000),chat:{id:chat,type:'supergroup'},
-    from:{id:me.id,is_bot:false,username:me.username},text:(manual?'/clean ':'')+official+(facebook?'?mibextid=test':'?igsh=test')};
+    from:{id:me.id,is_bot:false,username:me.username},text:(manual?'/clean ':'')+official+fixture.tracking};
   // Run the deployed parser and reply builder without a real update, delivery
   // claim or permission to delete a source message. Never touch user settings.
   const store={finishUpdate:async()=>{},embedsEnabled:async()=>true,showAttribution:async()=>true};
@@ -75,7 +77,7 @@ async function testMessages(tg,chat,me,clean,automatic,report) {
     // Telegram can remove the trailing slash from these fixed preview URLs.
     // The clickable official destination must always match exactly.
     const expectedPreview=automatic.link_preview_options.url;
-    report.preview=card?.url===expectedPreview||card?.url===expectedPreview.slice(0,-1);
+    report.preview=matchesPreviewUrl(card?.url,expectedPreview);
     report.above=card?.show_above_text===true;
     if(!report.parent||!report.credit||!report.preview||!report.above)throw Error('unconfirmed reply');
     report.step='cleanup';
@@ -116,21 +118,17 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     const claimed=await store.stmt('INSERT OR IGNORE INTO release_checks VALUES(?,?,?) RETURNING nonce',
       'testing:'+drill,build,stamp).first();
     if(!claimed)throw Error('already tested');
-    const report={platform:'Instagram',step:'render'};
+    const report={};
     try {
-      const igEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
-      const clean=await render(igEnv,chat,me,true);
-      const automatic=await render(igEnv,chat,me,false);
-      await testMessages(tg,chat,me,clean,automatic,report);
-      // A separate fixed Facebook fixture exercises the real header resolver
-      // as well as both Telegram reply formats. No arbitrary outbound URL.
-      for(const key of Object.keys(report))delete report[key];
-      report.platform='Facebook';
-      report.step='render';
-      const fbEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
-      const fbClean=await render(fbEnv,chat,me,true,true);
-      const fbAutomatic=await render(fbEnv,chat,me,false,true);
-      await testMessages(tg,chat,me,fbClean,fbAutomatic,report);
+      const testEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
+      for(const fixture of fixtures) {
+        for(const key of Object.keys(report))delete report[key];
+        report.platform=fixture.name;
+        report.step='render';
+        const clean=await render(testEnv,chat,me,true,fixture);
+        const automatic=await render(testEnv,chat,me,false,fixture);
+        await testMessages(tg,chat,me,clean,automatic,report);
+      }
     }
     catch(error) {
       if(Number.isInteger(error.code))report.telegramCode=error.code;
@@ -139,20 +137,19 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','tested:'+drill,build,Math.floor(Date.now()/1000)).run();
     return {ok:true,build,mode:'staging'};
   }
-  // Production remains read-only, including the fixed metadata and share fixtures.
-  const igEnv={...env,REQUEST_FETCH:async url=>{
-    if(url!==preview)throw Error('destination');
-    return new Response('<html><head><meta property="og:url" content="'+post+'">'+
+  // Production remains read-only, including all fixed metadata and redirect fixtures.
+  const [ig,fb,tt]=fixtures;
+  const silentEnv={...env,REQUEST_FETCH:async url=>{
+    if(url===ig.previews[0])return new Response('<html><head><meta property="og:url" content="'+ig.post+'">'+
       '<meta property="og:title" content="Public Reel"><meta property="og:image" content="https://example.com/cover.jpg"></head></html>',
       {headers:{'Content-Type':'text/html'}});
+    if(url===fb.post)return new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/'}});
+    if(url===tt.post)return new Response(null,{status:301,headers:{Location:'https://www.tiktok.com/@gudsed/video/7708770474159033608'}});
+    throw Error('destination');
   }};
-  await render(igEnv,chat,me,true);
-  await render(igEnv,chat,me,false);
-  const fbEnv={...env,REQUEST_FETCH:async url=>{
-    if(url!==facebookPost)throw Error('destination');
-    return new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/'}});
-  }};
-  await render(fbEnv,chat,me,true,true);
-  await render(fbEnv,chat,me,false,true);
+  for(const fixture of fixtures) {
+    await render(silentEnv,chat,me,true,fixture);
+    await render(silentEnv,chat,me,false,fixture);
+  }
   return {ok:true,build,mode:'silent'};
 }

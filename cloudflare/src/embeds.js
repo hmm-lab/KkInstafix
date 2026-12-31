@@ -19,11 +19,17 @@ export function richPreview(link) {
     const kind=m[1]==='reels'?'reel':m[1];
     return {name:'FxInstagram',url:'https://'+EMBED_HOSTS.instagram+'/'+kind+'/'+m[2]+'/'+url.search};
   }
-  if(url.search)return null;
   if(['facebook.com','m.facebook.com','fb.com'].includes(host)) {
-    const m=path.match(/^\/reel\/(\d{1,20})\/?$/);
-    return m?{name:'Embeds.now',url:'https://'+EMBED_HOSTS.facebook+'/reel/'+m[1]+'/'}:null;
+    // Watch and profile-video routes use the same verified, ID-only Watch
+    // preview. Do not pass an author handle or unrelated query parameters.
+    const reel=!url.search&&path.match(/^\/reel\/(\d{1,20})\/?$/);
+    if(reel)return {name:'Embeds.now',url:'https://'+EMBED_HOSTS.facebook+'/reel/'+reel[1]+'/'};
+    const watch=/^\/watch\/?$/.test(path)&&url.search.match(/^\?v=(\d{1,20})$/);
+    const video=!url.search&&path.match(/^\/[\w.]+\/videos\/(\d{1,20})\/?$/);
+    const id=watch?.[1]??video?.[1];
+    return id?{name:'Embeds.now',url:'https://'+EMBED_HOSTS.facebook+'/watch/?v='+id}:null;
   }
+  if(url.search)return null;
   if(['reddit.com','old.reddit.com','new.reddit.com','redd.it'].includes(host)) {
     const m=host==='redd.it'?path.match(/^\/([a-z0-9]{5,8})\/?$/i):
       path.match(/^\/(?:(?:r\/\w+\/)?comments|gallery)\/([a-z0-9]{5,8})(?:\/[\w%-]+)?\/?$/i);

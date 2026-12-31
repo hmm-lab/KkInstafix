@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {Miniflare} from 'miniflare';
-import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare,resolveFacebookShare} from '../src/privacy.js';
+import {approvedChats,officialLink,telegramOnly,privacyNetwork,resolveInstagramShare,resolveFacebookShare,resolveTikTokShare,matchesPreviewUrl} from '../src/privacy.js';
 import {instagramMetadataPath,selectInstagramCard} from '../src/instagram-card.js';
 import {richPreview} from '../src/embeds.js';
 import {VERSION} from '../src/version.js';
@@ -30,7 +30,7 @@ const mf=new Miniflare({modules:true,unsafeTriggerHandlers:true,scriptPath:bundl
     }
     if(request.method==='HEAD') {
       calls.push({host:url.hostname,method:'HEAD',url:url.href});
-      assert.ok(['www.instagram.com','www.facebook.com'].includes(url.hostname));
+      assert.ok(['www.instagram.com','www.facebook.com','vm.tiktok.com','vt.tiktok.com','www.tiktok.com'].includes(url.hostname));
       assert.equal(url.search,'');
       assert.equal(url.hash,'');
       assert.equal(request.headers.get('authorization'),null);
@@ -72,13 +72,19 @@ let db,seq=0;
 const msg=(text,chat=-101,extra={})=>({message_id:11,date:1750000000,text,from:{id:45,is_bot:false,username:"TestSender",first_name:"Sam"},
   chat:{type:chat<0?'supergroup':'private',id:chat},...extra});
 const hook=body=>send('/webhook',body,{'X-Telegram-Bot-Api-Secret-Token':secret});
-async function update(message,fields={}) {
+async function update(message,fields={},expectHeader=false) {
   calls.length=0;cardCalls.length=0;
   const r=await hook({update_id:++seq,message,...fields});
   assert.equal(r.status,200);
-  assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
-  assert.ok(calls.length<=1);
-  return calls[0]?.data;
+  if(expectHeader) {
+    assert.deepEqual(calls.map(c=>c.method),['HEAD','sendMessage']);
+    assert.equal(calls[0].host,'vm.tiktok.com');
+    assert.equal(calls[1].host,'api.telegram.org');
+  } else {
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'&&c.method==='sendMessage'));
+    assert.ok(calls.length<=1);
+  }
+  return calls.at(-1)?.data;
 }
 function assertCompact(data,urls) {
   assert.doesNotMatch(data.text,/https?:\/\//);
@@ -167,7 +173,8 @@ test('pasting posts automatically returns official destinations and rich preview
   for(const [i,[url,query,keep]] of samples.entries()) {
     const chat=i%2?-101:-102;
     const message=msg('See this '+url+query+' today',chat,{message_thread_id:14});
-    const r=await update(message);
+    const short=url.startsWith('https://vm.tiktok.com/');
+    const r=await update(message,{},short);
     assertCompact(r,[url+keep]);
     assert.equal(r.chat_id,chat);
     assert.equal(r.message_thread_id,14);
@@ -175,7 +182,7 @@ test('pasting posts automatically returns official destinations and rich preview
     assert.equal(r.reply_parameters.allow_sending_without_reply,false);
     assert.deepEqual(r.link_preview_options,{is_disabled:false,url:richPreview(url+keep)?.url??url+keep,prefer_large_media:true,show_above_text:true});
     assert.equal((await (await hook({update_id:seq,message})).json()).duplicate,true);
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,short?2:1);
   }
   for(const table of ['chat_stats','rewritten_messages','message_originals','post_controls','post_operations',
     'rate_events','telegram_media_ids','recent_events','user_settings','optout_users'])assert.equal(await count(table),0,table);
@@ -302,6 +309,8 @@ test('the first eligible destination uses just a post ID and optional media posi
     ['https://x.com/SomeAccount/status/266031293945503744/photo/1?s=20','https://fxtwitter.com/i/status/266031293945503744/photo/1'],
     ['https://twitter.com/i/web/status/20','https://fxtwitter.com/i/status/20'],
     ['https://www.facebook.com/reel/2727954357720978/?mibextid=wwXIfr','https://fb.embeds.now/reel/2727954357720978/'],
+    ['https://www.facebook.com/watch/?v=1664876787784263&mibextid=tracking','https://fb.embeds.now/watch/?v=1664876787784263'],
+    ['https://www.facebook.com/SomeAccount/videos/1664876787784263/?fbclid=tracking','https://fb.embeds.now/watch/?v=1664876787784263'],
   ];
   const next='https://x.com/AnotherAuthor/status/123';
   for(const [raw,want] of cases) {
@@ -317,7 +326,7 @@ test('the first eligible destination uses just a post ID and optional media posi
   }
   for(const raw of ['https://youtu.be/Q1rA02?t=11','https://vm.tiktok.com/ZExample1/',
     'https://www.reddit.com/r/videos/s/Test12345','https://open.spotify.com/track/AbCd1']) {
-    const r=await update(msg(raw+' '+next,-102));
+    const r=await update(msg(raw+' '+next,-102),{},raw.startsWith('https://vm.tiktok.com/'));
     assert.equal(r.link_preview_options.url,raw);
   }
   for(const extra of [{entities:[{type:'spoiler'}]},{has_protected_content:true},{link_preview_options:{is_disabled:true}}])
@@ -390,7 +399,7 @@ async function deliver(source,{change,sendError,deleteError}={}) {
   try {
     const res=await hook(body);
     assert.equal(res.status,200);
-    assert.ok(calls.every(c=>c.host==='api.telegram.org'||(['www.instagram.com','www.facebook.com'].includes(c.host)&&c.method==='HEAD')));
+    assert.ok(calls.every(c=>c.host==='api.telegram.org'||(['www.instagram.com','www.facebook.com','vm.tiktok.com','vt.tiktok.com','www.tiktok.com'].includes(c.host)&&c.method==='HEAD')));
     const state=await db.prepare('SELECT state FROM deliveries WHERE update_id=?').bind(seq).first();
     return {body,methods:calls.map(c=>c.method),state:state?.state};
   } finally {replyReceipt=undefined;nextError=undefined;deleteFailure=undefined;}
@@ -565,6 +574,32 @@ test('a successful reply explicitly marked preview-disabled keeps the original w
     const sent=await deliver(msg(raw),{change:message=>({...message,link_preview_options:options})});
     assert.deepEqual(sent.methods,['sendMessage','deleteMessage']);
   }
+});
+
+test('an accepted but mismatched preview URL retains the source without another send',async()=>{
+  const source=msg('https://www.facebook.com/watch/?v=1664876787784263');
+  const requested='https://fb.embeds.now/watch/?v=1664876787784263';
+  for(const url of [
+    'https://fb.embeds.now/watch/?v=2727954357720978','https://example.com/watch/?v=1664876787784263',
+    requested+'&tracking=unexpected',null,''
+  ]) {
+    const {methods,state,body}=await deliver(source,{change:sent=>({...sent,link_preview_options:{url}})});
+    assert.equal(state,'preview_mismatch');
+    assert.deepEqual(methods,['sendMessage']);
+    assert.equal((await (await hook(body)).json()).duplicate,true);
+    assert.equal(calls.length,1);
+  }
+  for(const url of [requested,'https://fb.embeds.now/watch?v=1664876787784263']) {
+    assert.equal(matchesPreviewUrl(url,requested),true);
+    assert.equal((await deliver(source,{change:sent=>({...sent,link_preview_options:{url}})})).state,'link_removed');
+  }
+  const fallback=await deliver(source,{sendError:'Bad Request: WEBPAGE_CURL_FAILED',
+    change:sent=>({...sent,link_preview_options:{url:requested}})});
+  assert.equal(fallback.state,'preview_mismatch');
+  assert.deepEqual(fallback.methods,['sendMessage','sendMessage']);
+  // Match the native fallback actually requested, not the failed provider URL.
+  assert.equal((await deliver(source,{sendError:'Bad Request: WEBPAGE_CURL_FAILED',
+    change:sent=>({...sent,link_preview_options:{url:'https://www.facebook.com/watch?v=1664876787784263'}})})).state,'link_removed');
 });
 
 test('a failed delete never duplicates a reply or retries deletion on webhook replay',async()=>{
@@ -889,6 +924,99 @@ test('Facebook share resolution rejects unsafe, private or unsupported destinati
     for(const path of ['/share/v/VideoCode0/','/share/p/PostCode00/','/share/ShareCode0/']) {
       const raw='https://www.facebook.com'+path+'?mibextid=tracking';
       assert.equal((await update(msg('/clean '+raw))).text,'https://www.facebook.com'+path);
+    }
+  } finally {shareResponse=undefined;}
+});
+
+test('TikTok short share links resolve a verified video with one cleaned official HEAD',async()=>{
+  const id='7708770474159033608',direct='https://www.tiktok.com/@gudsed/video/'+id;
+  const preview='https://tt.embeds.now/v/'+id+'.html';
+  shareResponse=()=>new Response(null,{status:301,headers:{Location:direct+'?_r=1&_t=tracking'}});
+  try {
+    for(const share of ['https://vm.tiktok.com/ZGdX34HQg/','https://vt.tiktok.com/ZGdX34HQg/','https://www.tiktok.com/t/ZGdX34HQg/']) {
+      const raw=share+'?_t=tracking';
+      assert.equal(officialLink(raw),share);
+      const {state,methods,body}=await deliver(msg(raw));
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(calls[0].url,share);
+      assert.equal(calls[1].data.text,'Shared by @TestSender');
+      assertCompact(calls[1].data,[share]);
+      assert.deepEqual(calls[1].data.link_preview_options,{is_disabled:false,url:preview,prefer_large_media:true,show_above_text:true});
+      assert.equal(state,'link_removed');
+      assert.equal((await (await hook(body)).json()).duplicate,true);
+      assert.equal(calls.length,3);
+      const rejected=await deliver(msg(raw),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+      assert.deepEqual(rejected.methods,['HEAD','sendMessage','sendMessage']);
+      assert.equal(rejected.state,'rich_rejected');
+      assert.equal(calls[2].data.link_preview_options.url,direct);
+      assertCompact(calls[2].data,[share]);
+      assert.equal((await update(msg('/clean '+raw))).text,share);
+      assert.equal((await deliver(msg('https://x.com/a/status/123 '+raw))).methods[0],'sendMessage');
+    }
+    const raw='https://vm.tiktok.com/ZGdX34HQg/';
+    await update(msg('/embeds off'));
+    assert.equal((await update(msg(raw))).link_preview_options.url,raw);
+    await update(msg('/optout'));
+    assert.equal(await update(msg(raw)),undefined);
+    await update(msg('/optin'));
+  } finally {shareResponse=undefined;await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();}
+});
+
+test('TikTok missing, expired, photo, login and untrusted redirects are never promoted or deleted',async()=>{
+  const short='https://vm.tiktok.com/ZNew2Xa1j/';
+  const path='/@gudsed/video/7708770474159033608';
+  const direct='https://www.tiktok.com'+path;
+  try {
+    for(const [status,location] of [[302,'https://www.tiktok.com/?_r=1'],[302,'https://www.tiktok.com/login'],
+      [302,'https://www.tiktok.com/@gudsed/photo/7708770474159033608'],[302,'https://vm.tiktok.com/AnotherCode/'],
+      [302,'https://tiktok.com.evil.example'+path],[302,'https://evil.example'+path],[302,'http://tiktok.com'+path],
+      [302,'https://user@tiktok.com'+path],[302,'https://tiktok.com:8000'+path],
+      [302,direct+'?access_token=secret'],[403,null],[429,null],[200,direct],[302,null]]) {
+      shareResponse=()=>new Response(null,{status,headers:location?{Location:location}:{}});
+      const {methods,state}=await deliver(msg(short));
+      assert.deepEqual(methods,['HEAD','sendMessage']);
+      assert.equal(state,'preview_unresolved');
+      assert.equal(calls[1].data.link_preview_options.url,short);
+      assertCompact(calls[1].data,[short]);
+    }
+    assert.equal(await resolveTikTokShare(short,()=>{throw Error('timeout');}),null);
+    for(const message of [msg(short,-999),msg(short,45),msg(short,-101,{has_protected_content:true}),
+      msg(short,-101,{link_preview_options:{is_disabled:true}}),msg(short+'?access_token=private'),
+      msg('https://vm.tiktok.com/Bad/'),msg('https://vm.tiktok.com/ZNew2Xa1j/extra'),
+      msg('https://vm.tiktok.com.evil.example/ZNew2Xa1j/')])assert.equal(await update(message),undefined);
+    for(const url of [direct,'https://evil.example/t/ZNew2Xa1j/',short+'?_t=secret',
+      'https://user@vm.tiktok.com/ZNew2Xa1j/','https://vm.tiktok.com:8080/ZNew2Xa1j/',
+      'https://www.tiktok.com/t/../../@gudsed/video/7708770474159033608'])assert.throws(()=>privacyNetwork(url,{method:'HEAD'}),/Unsupported/);
+  } finally {shareResponse=undefined;}
+});
+
+test('Facebook video share and Watch links use verified ID-only routes and preserve the original destination',async()=>{
+  const id='1664876787784263',watch='https://www.facebook.com/watch/?v='+id,provider='https://fb.embeds.now/watch/?v='+id;
+  const owner='https://www.facebook.com/icefrost.vn/videos/'+id+'/';
+  for(const raw of [watch+'&mibextid=tracking',owner+'?fbclid=tracking']) {
+    const {state,methods}=await deliver(msg(raw));
+    assert.deepEqual(methods,['sendMessage','deleteMessage']);
+    assert.equal(state,'link_removed');
+    assert.equal(calls[0].data.link_preview_options.url,provider);
+    assertCompact(calls[0].data,[officialLink(raw)]);
+  }
+  const share='https://www.facebook.com/share/v/VideoCode0/';
+  try {
+    for(const location of [watch+'&fs=tracker',owner+'?mibextid=tracking']) {
+      shareResponse=()=>new Response(null,{status:302,headers:{Location:location}});
+      const {state,methods}=await deliver(msg(share+'?mibextid=tracking'));
+      assert.deepEqual(methods,['HEAD','sendMessage','deleteMessage']);
+      assert.equal(state,'link_removed');
+      assert.equal(calls[1].data.link_preview_options.url,provider);
+      assertCompact(calls[1].data,[share]);
+      const rejected=await deliver(msg(share),{sendError:'Bad Request: WEBPAGE_CURL_FAILED'});
+      assert.equal(rejected.state,'rich_rejected');
+      assert.equal(calls[2].data.link_preview_options.url,watch);
+    }
+    for(const location of [watch+'&access_token=private','/watch/?v=123&v=456','/watch/','/some/profile','/photo/?fbid=123']) {
+      shareResponse=()=>new Response(null,{status:302,headers:{Location:location}});
+      assert.equal((await deliver(msg(share))).state,'preview_unresolved');
+      assert.equal(calls[1].data.link_preview_options.url,share);
     }
   } finally {shareResponse=undefined;}
 });

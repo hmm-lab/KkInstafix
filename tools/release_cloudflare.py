@@ -50,7 +50,7 @@ class Client:
         if body is not None and not isinstance(body, bytes):
             body = json.dumps(body).encode()
         try:
-            with self.opener.open(Request(endpoint, data=body, headers=headers, method=method), timeout=30) as response:
+            with self.opener.open(Request(endpoint, data=body, headers=headers, method=method), timeout=90 if proof is not None else 30) as response:
                 data = json.loads(response.read(1024 * 1024))
         except (HTTPError, URLError, TimeoutError, ValueError):
             raise ReleaseError(f'{method} {path.split("?")[0]}: request failed') from None
