@@ -1,4 +1,4 @@
-import {approvedChats,parseCommand,handleCommand,telegramOnly} from './privacy.js';
+import {approvedChats,parseCommand,handleCommand,telegramOnly,matchesCompactReceipt} from './privacy.js';
 import {TelegramClient} from './telegram.js';
 import {unseal} from './security.js';
 
@@ -60,12 +60,16 @@ async function testMessages(tg,chat,me,clean,automatic,report) {
     report.step='reply';
     report.parent=parent?.message_id===source.message_id&&parent.chat?.id===chat&&
       parent.from?.id===me.id&&parent.text===post;
-    report.credit=creditMatches(reply,me);
+    report.credit=matchesCompactReceipt(reply,automatic);
     report.link=reply.entities?.some(e=>e.type==='text_link'&&e.url===post&&
       e.offset===10&&e.length===me.username.length+1)===true;
     report.italics=reply.entities?.filter(e=>e.type==='italic').length??0;
     report.card=!!card;
-    report.preview=card?.url===preview;
+    // The requested URL was checked before sending. Telegram can omit it
+    // in the receipt. An unexpected explicit destination still fails.
+    report.echoed=!!card?.url;
+    report.native=card?.url===post;
+    report.preview=!!card&&(!card.url||card.url===preview);
     report.above=card?.show_above_text===true;
     if(!report.parent||!report.credit||!report.preview||!report.above)throw Error('unconfirmed reply');
     report.step='cleanup';

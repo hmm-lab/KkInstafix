@@ -26,6 +26,12 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
         result={message_id:11+sent.length,from:me,chat:{id:data.chat_id},text:data.text,
           entities:data.entities,link_preview_options:data.link_preview_options,reply_to_message:sent[0]};
         if(sent.length){
+          if(fault==='split'){
+            const [style,link]=result.entities;
+            result.entities=[{...style,length:10},link,{...style,offset:10,length:link.length}];
+            delete result.link_preview_options.url;
+          }
+          if(fault==='redirect')result.link_preview_options.url='https://example.com/';
           if(fault==='timeout')return new Response('unknown',{status:502});
           if(fault==='sender')result.from={id:123,is_bot:false};
           if(fault==='url')result.entities[1].url='https://example.com/';
@@ -51,7 +57,7 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
 }
 
 test('release proof is build-bound, short-lived, and single-use. Only the test bot’s two confirmed messages are deleted',async t=>{
-  const f=await fixture(t);
+  const f=await fixture(t,{fault:'split'});
   assert.equal((await f.check()).status,403);
   await f.issue(build,310);
   assert.equal((await f.check()).status,403);
@@ -78,14 +84,14 @@ test('production checks run silently even with two approved groups',async t=>{
 });
 
 for(const options of [{origin:'https://live.example'},{groups:'-101,-102'},{release:'-102'},{username:'LiveBot'},
-  {fault:'permissions'},{fault:'sender'},{fault:'timeout'},{fault:'preview'},{fault:'url'},{fault:'cleanup'}]){
+  {fault:'permissions'},{fault:'sender'},{fault:'timeout'},{fault:'preview'},{fault:'redirect'},{fault:'url'},{fault:'cleanup'}]){
   test('release test fails closed '+JSON.stringify(options),async t=>{
     const f=await fixture(t,options);
     await f.issue();
     assert.equal((await f.check()).status,502);
     assert.equal(await f.receipt(),null);
     const expected=['sender','timeout'].includes(options.fault)?[11]:
-      ['url','preview','cleanup'].includes(options.fault)?[12,11]:[];
+      ['url','preview','redirect','cleanup'].includes(options.fault)?[12,11]:[];
     assert.deepEqual(f.deletes().map(c=>c.message_id),expected);
     assert.equal(f.calls.filter(c=>c.method==='sendMessage').length,expected.length?2:0);
   });

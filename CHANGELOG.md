@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.4.5] - 2026-12-31
 
+### Fixed
+
+- Accept Telegram splitting italic sender credits at the name while checking every clickable link exactly.
+
 ### Changed
 
 - Automate Telegram release checks. Verify the cleaned link, sender credit, preview options and cleanup in the test group. Keep production checks silent and retain manual diagnostics.
