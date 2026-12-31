@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.4] - 2026-12-31
+
+### Changed
+
+- Restore *Shared by @username* below automatic Instagram previews. The Telegram sender’s name opens the cleaned Instagram link. Respect saved attribution preferences and keep manual `/clean` replies unchanged.
+
 ## [3.4.3] - 2026-12-31
 
 ### Fixed
