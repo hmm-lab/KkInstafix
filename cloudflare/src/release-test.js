@@ -1,4 +1,4 @@
-import {approvedChats,parseCommand,handleCommand,telegramOnly,matchesCompactReceipt} from './privacy.js';
+import {approvedChats,parseCommand,handleCommand,telegramOnly,privacyNetwork,matchesCompactReceipt} from './privacy.js';
 import {TelegramClient} from './telegram.js';
 import {unseal} from './security.js';
 
@@ -6,9 +6,14 @@ import {unseal} from './security.js';
 const post='https://www.instagram.com/reel/Dgp27zQpqFh/';
 const preview='https://fxinstagram.com/reel/Dgp27zQpqFh/';
 
-async function render(env,chat,me,manual) {
+const facebookPost='https://www.facebook.com/share/r/1EhbtyNJnP/';
+const facebookPreview='https://fb.embeds.now/reel/2727954357720978/';
+
+async function render(env,chat,me,manual,facebook=false) {
+  const official=facebook?facebookPost:post;
+  const expectedPreview=facebook?facebookPreview:preview;
   const msg={message_id:1,date:Math.floor(Date.now()/1000),chat:{id:chat,type:'supergroup'},
-    from:{id:me.id,is_bot:false,username:me.username},text:(manual?'/clean ':'')+post+'?igsh=test'};
+    from:{id:me.id,is_bot:false,username:me.username},text:(manual?'/clean ':'')+official+(facebook?'?mibextid=test':'?igsh=test')};
   // Run the deployed parser and reply builder without a real update, delivery
   // claim or permission to delete a source message. Never touch user settings.
   const store={finishUpdate:async()=>{},embedsEnabled:async()=>true,showAttribution:async()=>true};
@@ -20,20 +25,20 @@ async function render(env,chat,me,manual) {
     reply={text,entities:options.entities,link_preview_options:options.link_preview_options};
   }},env,{});
   const card=reply?.link_preview_options;
-  if(!card||card.is_disabled!==false||card.url!==(manual?post:preview)||
+  if(!card||card.is_disabled!==false||card.url!==(manual?official:expectedPreview)||
       (!manual&&(!card.show_above_text||!card.prefer_large_media)))throw Error('preview');
-  if(manual?reply.text!==post:!creditMatches(reply,me))throw Error('label');
+  if(manual?reply.text!==official:!creditMatches(reply,me,official))throw Error('label');
   return reply;
 }
 
-function creditMatches(reply,me) {
+function creditMatches(reply,me,official) {
   const [style,link]=reply.entities??[];
   return reply.text==='Shared by @'+me.username&&reply.entities?.length===2&&
     style?.type==='italic'&&style.offset===0&&style.length===reply.text.length&&
-    link?.type==='text_link'&&link.url===post&&link.offset===10&&link.length===me.username.length+1;
+    link?.type==='text_link'&&link.url===official&&link.offset===10&&link.length===me.username.length+1;
 }
 
-// Only IDs returned by this invocation's two successful sends are eligible
+// Only IDs returned by this pair's successful sends are eligible
 // for cleanup. Never retry a send or guess a message ID on a timeout.
 async function testMessages(tg,chat,me,clean,automatic,report) {
   const owned=new Set();
@@ -59,15 +64,17 @@ async function testMessages(tg,chat,me,clean,automatic,report) {
     // Record only fixed comparison results. Never return chat, user or message data.
     report.step='reply';
     report.parent=parent?.message_id===source.message_id&&parent.chat?.id===chat&&
-      parent.from?.id===me.id&&parent.text===post;
+      parent.from?.id===me.id&&parent.text===clean.text;
     report.credit=matchesCompactReceipt(reply,automatic);
-    report.link=reply.entities?.some(e=>e.type==='text_link'&&e.url===post&&
-      e.offset===10&&e.length===me.username.length+1)===true;
+    const expectedLink=automatic.entities.find(e=>e.type==='text_link');
+    report.link=reply.entities?.some(e=>e.type==='text_link'&&e.url===expectedLink.url&&
+      e.offset===expectedLink.offset&&e.length===expectedLink.length)===true;
     report.italics=reply.entities?.filter(e=>e.type==='italic').length??0;
     report.card=!!card;
-    // Telegram can remove the trailing slash from this fixed preview URL.
-    // The clickable Instagram destination above must always match exactly.
-    report.preview=card?.url===preview||card?.url===preview.slice(0,-1);
+    // Telegram can remove the trailing slash from these fixed preview URLs.
+    // The clickable official destination must always match exactly.
+    const expectedPreview=automatic.link_preview_options.url;
+    report.preview=card?.url===expectedPreview||card?.url===expectedPreview.slice(0,-1);
     report.above=card?.show_above_text===true;
     if(!report.parent||!report.credit||!report.preview||!report.above)throw Error('unconfirmed reply');
     report.step='cleanup';
@@ -110,8 +117,19 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     const claimed=await store.stmt('INSERT OR IGNORE INTO release_checks VALUES(?,?,?) RETURNING nonce',
       'testing:'+drill,build,stamp).first();
     if(!claimed)throw Error('already tested');
-    const report={};
-    try {await testMessages(tg,chat,me,clean,automatic,report);}
+    const report={platform:'Instagram'};
+    try {
+      await testMessages(tg,chat,me,clean,automatic,report);
+      // A separate fixed Facebook fixture exercises the real header resolver
+      // as well as both Telegram reply formats. No arbitrary outbound URL.
+      for(const key of Object.keys(report))delete report[key];
+      report.platform='Facebook';
+      report.step='render';
+      const fbEnv={...env,REQUEST_FETCH:budget.network(privacyNetwork)};
+      const fbClean=await render(fbEnv,chat,me,true,true);
+      const fbAutomatic=await render(fbEnv,chat,me,false,true);
+      await testMessages(tg,chat,me,fbClean,fbAutomatic,report);
+    }
     catch(error) {
       if(Number.isInteger(error.code))report.telegramCode=error.code;
       return {ok:false,report};
@@ -119,5 +137,12 @@ export async function releaseTest(store,env,stamp,proof,budget) {
     await store.stmt('INSERT INTO release_checks VALUES(?,?,?)','tested:'+drill,build,Math.floor(Date.now()/1000)).run();
     return {ok:true,build,mode:'staging'};
   }
+  // Production remains read-only, including the fixed share redirect fixture.
+  const fbEnv={...env,REQUEST_FETCH:async url=>{
+    if(url!==facebookPost)throw Error('destination');
+    return new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/'}});
+  }};
+  await render(fbEnv,chat,me,true,true);
+  await render(fbEnv,chat,me,false,true);
   return {ok:true,build,mode:'silent'};
 }

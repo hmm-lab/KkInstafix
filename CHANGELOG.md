@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.6] - 2026-12-31
+
+### Fixed
+
+- Clean Facebook share links, including the reported `/share/r/1EhbtyNJnP/?mibextid=wwXIfr`. Resolve the first eligible share via one bounded official redirect-header request; only validated Reel IDs use the Embeds.now preview route. Keep the official cleaned destination and existing source-preservation safeguards.
+- Display `Shared by @username` consistently for single-link automatic replies, including Reddit and Facebook. Honour existing sender-attribution choices and retain distinct multi-link labels.
+
+### Changed
+
+- Exercise Facebook share resolution and both automatic caption formats during the quiet staging release check. Keep production checks silent and the free-tier allowances unchanged.
+
 ## [3.4.5] - 2026-12-31
 
 ### Fixed

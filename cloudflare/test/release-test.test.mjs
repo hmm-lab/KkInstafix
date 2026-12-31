@@ -15,6 +15,12 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
       WEBHOOK_SECRET:'secret',WEBHOOK_URL:origin+'/webhook',RELEASE_CHAT_ID:release,ALLOWED_CHAT_IDS:groups,
       RELEASE_BUILD:build,...(silent?{}:{RELEASE_DRILL:drill})},
     outboundService:async request=>{
+      if(request.method==='HEAD'){
+        calls.push({method:'HEAD',url:request.url});
+        assert.equal(request.url,'https://www.facebook.com/share/r/1EhbtyNJnP/');
+        return fault==='facebook-head'?new Response(null,{status:403}):
+          new Response(null,{status:302,headers:{Location:'https://www.facebook.com/reel/2727954357720978/?rdid=tracking'}});
+      }
       const method=new URL(request.url).pathname.split('/').at(-1),data=await request.json();
       calls.push({method,data});
       let result=true;
@@ -24,8 +30,8 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
       if(method==='deleteMessage'&&fault==='cleanup')return Response.json({ok:false,error_code:403},{status:403});
       if(method==='sendMessage'){
         result={message_id:11+sent.length,from:me,chat:{id:data.chat_id},text:data.text,
-          entities:data.entities,link_preview_options:data.link_preview_options,reply_to_message:sent[0]};
-        if(sent.length){
+          entities:data.entities,link_preview_options:data.link_preview_options,reply_to_message:sent.find(m=>m.message_id===data.reply_parameters?.message_id)};
+        if(data.reply_parameters){
           if(fault==='split'){
             const [style,link]=result.entities;
             result.entities=[{...style,length:10},link,{...style,offset:10,length:link.length}];
@@ -57,7 +63,7 @@ async function fixture(t,{origin=staging,username='KkInstafixTest_bot',groups='-
     receipt:()=>db.prepare("SELECT nonce FROM release_checks WHERE nonce LIKE 'tested:%'").first()};
 }
 
-test('release proof is build-bound, short-lived, and single-use. Only the test bot’s two confirmed messages are deleted',async t=>{
+test('release proof is build-bound, short-lived, and single-use. Only the test bot’s four confirmed messages are deleted',async t=>{
   const f=await fixture(t,{fault:'split'});
   assert.equal((await f.check()).status,403);
   await f.issue(build,310);
@@ -70,10 +76,21 @@ test('release proof is build-bound, short-lived, and single-use. Only the test b
   assert.equal((await f.check()).status,403);
   await f.issue();
   assert.equal((await f.check()).status,502);
-  assert.deepEqual(f.sent.map(m=>m.text),['https://www.instagram.com/reel/Dgp27zQpqFh/','Shared by @KkInstafixTest_bot']);
+  assert.deepEqual(f.sent.map(m=>m.text),['https://www.instagram.com/reel/Dgp27zQpqFh/','Shared by @KkInstafixTest_bot','https://www.facebook.com/share/r/1EhbtyNJnP/','Shared by @KkInstafixTest_bot']);
   assert.ok(f.calls.filter(c=>c.method==='sendMessage').every(c=>c.data.disable_notification&&c.data.chat_id===-101));
-  assert.deepEqual(f.deletes(),[{chat_id:-101,message_id:12},{chat_id:-101,message_id:11}]);
+  assert.deepEqual(f.deletes(),[{chat_id:-101,message_id:12},{chat_id:-101,message_id:11},{chat_id:-101,message_id:14},{chat_id:-101,message_id:13}]);
   assert.deepEqual(await f.receipt(),{nonce:'tested:'+drill});
+});
+
+test('failed Facebook header lookup stops the drill and leaves no Instagram test messages',async t=>{
+  const f=await fixture(t,{fault:'facebook-head'});
+  await f.issue();
+  const response=await f.check();
+  assert.equal(response.status,502);
+  assert.deepEqual(await response.json(),{ok:false,report:{platform:'Facebook',step:'render'}});
+  assert.equal(await f.receipt(),null);
+  assert.deepEqual(f.deletes().map(c=>c.message_id),[12,11]);
+  assert.equal(f.calls.filter(c=>c.method==='HEAD').length,1);
 });
 
 test('production checks run silently even with two approved groups',async t=>{

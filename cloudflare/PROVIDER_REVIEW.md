@@ -566,3 +566,19 @@ the local Worker fetched the second clip through Embeds.now. The signed
 file matched the stored bytes. Telegram delivery was simulated. The mixed
 results support keeping vxReddit first and using the direct MP4 only for
 confirmed videos. The preview catalogue and scheduled checks are unchanged.
+
+## 31 December 2026 — Facebook share Reel regression
+
+The reported `/share/r/1EhbtyNJnP/` returned HTTP 302 pointing directly to
+`/reel/2727954357720978/` with tracking parameters. Metadata-only HTML probes
+with Telegram's crawler user agent returned HTTP 200 from both
+`fb.embeds.now/reel/2727954357720978/` and
+`facecot.com/reel/2727954357720978/`, with video, image and title metadata.
+Both providers also returned video and image metadata for the earlier public
+Reel `1134423309335584`. Facebed returned video but no image metadata on both.
+Use the existing Embeds.now family for numeric Facebook Reels. No media bytes
+were downloaded during this check; metadata is not proof of client playback.
+The Worker sends at most one official header-only request for the first eligible
+Facebook share, never follows the redirect, and makes no provider requests.
+Other share destinations remain native; no storage or paid services are added.
+Rollback: restore the verified 3.4.5 Worker.

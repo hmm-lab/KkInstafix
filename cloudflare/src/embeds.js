@@ -2,7 +2,7 @@
 // post identifier, never from chat data, the full path, or a redirect target.
 // Keep recipients and data shared in sync with the privacy notice.
 export const EMBED_HOSTS=Object.freeze({
-  instagram:'fxinstagram.com',reddit:'r.embeds.now',tiktok:'tt.embeds.now',twitter:'fxtwitter.com',
+  instagram:'fxinstagram.com',reddit:'r.embeds.now',tiktok:'tt.embeds.now',twitter:'fxtwitter.com',facebook:'fb.embeds.now',
 });
 
 export function richPreview(link) {
@@ -20,6 +20,10 @@ export function richPreview(link) {
     return {name:'FxInstagram',url:'https://'+EMBED_HOSTS.instagram+'/'+kind+'/'+m[2]+'/'+url.search};
   }
   if(url.search)return null;
+  if(['facebook.com','m.facebook.com','fb.com'].includes(host)) {
+    const m=path.match(/^\/reel\/(\d{1,20})\/?$/);
+    return m?{name:'Embeds.now',url:'https://'+EMBED_HOSTS.facebook+'/reel/'+m[1]+'/'}:null;
+  }
   if(['reddit.com','old.reddit.com','new.reddit.com','redd.it'].includes(host)) {
     const m=host==='redd.it'?path.match(/^\/([a-z0-9]{5,8})\/?$/i):
       path.match(/^\/(?:(?:r\/\w+\/)?comments|gallery)\/([a-z0-9]{5,8})(?:\/[\w%-]+)?\/?$/i);
