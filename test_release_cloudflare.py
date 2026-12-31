@@ -65,6 +65,10 @@ class FakeClient:
     def __init__(self):
         self.active = OLD
         self.db = LocalD1(before_migration(MIGRATIONS[-1]))
+        self.db.db.execute("INSERT INTO runtime_config VALUES (1, 'fixture', 7654321, 'ExampleBot', 1)")
+        self.db.db.commit()
+        self.bot = {'id': 7654321}
+        self.health = {}
         self.query = self.db.query
         self.calls = []
         self.competing = False
@@ -85,10 +89,10 @@ class FakeClient:
     def request(self, method, path, body=None, content_type=None, public=False, legacy=False):
         self.calls.append((method, path, body))
         if path == '/health':
-            return {'version': '2.4.1', **({'build': self.build} if self.active == NEW else {})}
+            return {'version': '2.4.1', **self.health, **({'build': self.build} if self.active == NEW else {})}
         if path == '/admin/status':
             assert legacy == (self.active['versions'] == OLD['versions'])
-            return {'active': True, 'bindings_ready': True,
+            return {'active': True, 'bindings_ready': True, 'bot': self.bot,
                     'build': self.build if self.active == NEW else None,
                     'webhook': {'url': CONFIG['url'] + '/webhook', 'pending_update_count': 0}}
         if path.startswith('/admin/status?release_check='):
@@ -130,6 +134,58 @@ def test_release_records_the_returned_ids_and_requires_a_telegram_receipt(tmp_pa
     assert artifact['candidate'] == NEW
     assert any(path.startswith('/admin/status?release_check=') for _, path, _ in client.calls)
     assert client.query(f'SELECT COUNT(*) AS n FROM {LEDGER}')[0][0]['n'] == len(MIGRATIONS)
+    assert '7654321' not in json.dumps(artifact)
+
+
+@pytest.mark.parametrize('bot', [None, {}, {'id': True}, {'id': -10}, {'id': '7654321'}, {'id': 1234567}])
+def test_wrong_or_missing_bot_stops_before_upload_without_disclosing_ids(tmp_path, bot):
+    client = FakeClient()
+    client.bot = bot
+    with pytest.raises(release.ReleaseError, match='Telegram') as exc:
+        deploy(client, tmp_path)
+    assert '7654321' not in str(exc.value) and '1234567' not in str(exc.value)
+    assert not any('/versions' in path for _, path, _ in client.calls)
+    assert not (tmp_path / 'rollback.json').exists()
+
+
+def test_unactivated_target_cannot_pass_with_another_workers_healthy_webhook(tmp_path):
+    client = FakeClient()
+    client.query('UPDATE runtime_config SET activated=0')
+    with pytest.raises(release.ReleaseError, match='target database'):
+        deploy(client, tmp_path)
+    assert client.active == OLD
+
+
+def test_wrong_bot_after_activation_restores_the_previous_version(tmp_path):
+    client = FakeClient()
+    request = client.request
+
+    def swapped_bot(method, path, *args, **kwargs):
+        response = request(method, path, *args, **kwargs)
+        if path == '/admin/status' and client.active == NEW:
+            response['bot'] = {'id': 1234567}
+        return response
+
+    client.request = swapped_bot
+    with pytest.raises(release.ReleaseError, match='target database'):
+        deploy(client, tmp_path)
+    assert client.active == RESTORED
+
+
+@pytest.mark.parametrize('count', [None, False, True, 0, '1', 3])
+def test_automatic_delivery_requires_valid_group_configuration(tmp_path, count):
+    client = FakeClient()
+    client.health = {'mode': 'automatic-official-links', 'approved_groups': count}
+    with pytest.raises(release.ReleaseError, match='approved group'):
+        deploy(client, tmp_path)
+    assert client.active == OLD
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_separate_test_and_live_group_counts_are_supported(tmp_path, count):
+    client = FakeClient()
+    client.health = {'mode': 'automatic-official-links', 'approved_groups': count}
+    assert deploy(client, tmp_path)['active']
 
 
 def test_release_never_rolls_back_the_other_deployment_seen_after_activation(tmp_path):

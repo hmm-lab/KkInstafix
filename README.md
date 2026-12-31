@@ -35,7 +35,7 @@ Group admins should notify members of the default and how to disable it before s
 
 If Instagram cannot resolve a share code or its rich preview is rejected, the bot keeps the original and asks Telegram for a native preview. If Telegram explicitly rejects a native preview, the bot sends the official link without a card, explains that the preview is unavailable when space permits, and keeps the original. It does not retry uncertain or successful sends. The production Worker has no automatic reposts, media storage, downloads or media uploads. Inline rewriting and old action buttons have been retired. The Python bot and the 2.x test fixture are historical and must stay offline.
 
-See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
+Use a separate bot for Telegram tests. Managed releases check that the responding bot matches the activated bot in the target database. See the [deployment guide](cloudflare/README.md) and [release notes](CHANGELOG.md).
 
 <details>
 <summary>Archived 2.x behaviour and Python reference. Do not follow these instructions for 3.x.</summary>
