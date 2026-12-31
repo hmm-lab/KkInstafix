@@ -159,6 +159,18 @@ def upload_body(config, bundle, build, *, keep_setup=False, drill=None):
     return (''.join(parts) + f'--{boundary}--\r\n').encode(), 'multipart/form-data; boundary=' + boundary
 
 
+def verify_bot_identity(client, status):
+    # /admin/status uses Telegram getMe. Read the intended database independently
+    # so a Worker pointing at the wrong D1 cannot validate itself.
+    bot = status.get('bot')
+    reported = bot.get('id') if isinstance(bot, dict) else None
+    if type(reported) is not int or reported <= 0:
+        raise ReleaseError('Telegram did not confirm the bot identity')
+    rows = client.query('SELECT bot_id FROM runtime_config WHERE id=1 AND activated=1')
+    if rows != [[{'bot_id': reported}]]:
+        raise ReleaseError('Telegram bot does not match the activated bot in the target database')
+
+
 def verify(client, version, build=None):
     health = client.request('GET', '/health', public=True)
     status = client.request('POST', '/admin/status', {}, public=True, legacy=build is None)
@@ -169,6 +181,10 @@ def verify(client, version, build=None):
     webhook = status.get('webhook', {})
     if webhook.get('url') != client.config['url'] + '/webhook':
         raise ReleaseError('Webhook target verification failed')
+    verify_bot_identity(client, status)
+    if health.get('mode') == 'automatic-official-links' and (
+            type(health.get('approved_groups')) is not int or health['approved_groups'] not in (1, 2)):
+        raise ReleaseError('The automatic Worker has no valid approved group configuration')
     return {'version': version, 'build': build, 'active': True, 'pending_updates': webhook.get('pending_update_count')}
 
 

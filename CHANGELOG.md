@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Check the Telegram bot identity against the selected database and reject invalid automatic group settings during managed releases. Existing bot replies and group access stay unchanged.
+
 ## [3.4.2] - 2026-12-30
 
 ### Fixed

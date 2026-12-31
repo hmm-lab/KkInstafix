@@ -31,6 +31,10 @@ The durable sending claim prevents duplicate replies and deletion retries. The d
 
 ## Release and verification
 
+The managed release script compares the bot ID Telegram returns through the authenticated status endpoint with the activated bot in the target D1 database. It checks before upload, after activation and after rollback. A missing or mismatched identity stops verification. The check reads only the bot ID and never writes it to release artifacts. If it fails, check the Worker URL and D1 binding before retrying. Keep staging and production on separate bot tokens.
+
+Automatic mode requires one or two configured groups. The public `approved_groups` count describes the allowlist. It can include a test group the live bot has left. The separate delivery check reports aggregate Telegram membership and permissions. A failed membership lookup also reduces that count. Verify the group before changing access.
+
 Run `npm ci --prefix cloudflare`, `npm run build --prefix cloudflare`, `npm test --prefix cloudflare`, the Python tests, `python tools/check_release.py --base origin/main` and `python tools/release_cloudflare.py --dry-run`. Only deploy the tested `dist/worker.js`. The legacy fixture exists for offline regression tests and has no production switch.
 
 The managed staging drill checks the designated Telegram release receipt, a successful `/clean` reply in the approved staging group, scheduled cleanup and rollback. Test a public post from a sender with no preference, then repeat with `/embeds off`, a second sender, and `/embeds on`. Verify a single reply with the official link. Test `/optout` and `/optin`. Other groups and unrelated conversation must receive no reply. Public `GET /health` must report the release SHA, `automatic-official-links`, the approved group count, four provider routes, external previews set to `default-on` and disabled saved media. Check `GET /privacy` and retired routes after promotion.
