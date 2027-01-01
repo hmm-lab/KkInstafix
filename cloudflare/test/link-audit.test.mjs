@@ -55,3 +55,16 @@ test('six representative direct Instagram Reels retain their exact cleaned post 
     assert.equal(result.requests.length,restricted?2:1);
   }
 });
+
+
+test('provider restriction cards without canonical media are not misreported as missing or retried',async()=>{
+  const url='https://www.instagram.com/reel/DhoqC-vthZ5/';
+  const r=await auditLink(url+'?knvt=fixture',async url=>url.includes('fxinstagram.com')?
+    new Response(null,{status:502}):new Response('<html><head><meta property="og:title" content="🔞 This post is age-restricted">'+
+      '<meta property="og:description" content="Can&#39;t preview age-restricted posts."></head></html>',{headers:{'Content-Type':'text/html'}}));
+  assert.equal(r.cleaned,url);
+  assert.equal(r.preview,url);
+  assert.equal(r.result,'preview_restricted');
+  assert.equal(r.originalWouldBePreserved,true);
+  assert.equal(r.requests.length,2);
+});

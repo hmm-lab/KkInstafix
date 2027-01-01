@@ -797,23 +797,23 @@ test('the reported Instagram Reel falls back to its public cover without fetchin
     assert.equal(calls[0].data.link_preview_options.url,first);
     // A real restrictive notice on primary must not trigger another provider.
     cardResponse=(url,code)=>cardHtml(code,{restricted:true});
-    assert.equal((await deliver(msg(raw))).state,'preview_unresolved');
+    assert.equal((await deliver(msg(raw))).state,'preview_restricted');
     assert.deepEqual(cardCalls,[first]);
     assert.equal(calls[0].data.link_preview_options.url,clean);
     cardResponse=(url,code)=>cardHtml(code,{cover:true,restricted:true});
     assert.equal((await deliver(msg(raw))).state,'link_removed');
     assert.deepEqual(cardCalls,[first]);
     // No reliable metadata: preserve original and try only native preview.
-    for(const response of [
-      ()=>new Response(null,{status:502}),
-      ()=>new Response(null,{status:302,headers:{Location:'https://example.com/private.mp4'}}),
-      (url,code)=>cardHtml(code,{wrong:true}),
-      ()=>new Response('<html><head>'+'x'.repeat(33000)+'</head></html>',{headers:{'Content-Type':'text/html'}}),
-      ()=>new Response(null,{headers:{'Content-Type':'video/mp4'}})
+    for(const [response,expected] of [
+      [()=>new Response(null,{status:502}),'preview_unconfirmed'],
+      [()=>new Response(null,{status:302,headers:{Location:'https://example.com/private.mp4'}}),'preview_unresolved'],
+      [(url,code)=>cardHtml(code,{wrong:true}),'preview_unresolved'],
+      [()=>new Response('<html><head>'+'x'.repeat(33000)+'</head></html>',{headers:{'Content-Type':'text/html'}}),'preview_unconfirmed'],
+      [()=>new Response(null,{headers:{'Content-Type':'video/mp4'}}),'preview_unresolved']
     ]) {
       cardResponse=response;
       const result=await deliver(msg(raw));
-      assert.equal(result.state,'preview_unresolved');
+      assert.equal(result.state,expected);
       assert.deepEqual(result.methods,['sendMessage']);
       assert.deepEqual(cardCalls,[first,backup]);
       assert.equal(calls[0].data.link_preview_options.url,clean);
@@ -843,6 +843,39 @@ test('the reported Instagram Reel falls back to its public cover without fetchin
     await update(msg('https://instagram.com/p/PhotoABC1/'));
     assert.deepEqual(cardCalls,[]);
   } finally {cardResponse=undefined;shareResponse=undefined;await db.prepare("DELETE FROM user_settings WHERE key='external_previews_v1'").run();}
+});
+
+test('reported age-restricted Reel gets a compact native fallback and stops external probes',async()=>{
+  const official='https://www.instagram.com/reel/DhoqC-vthZ5/';
+  const raw=official+'?knvt=fixture';
+  const first='https://fxinstagram.com/reel/DhoqC-vthZ5/';
+  const backup='https://mbedfx.app/ig/reel/DhoqC-vthZ5/';
+  const restriction=()=>new Response('<html><head><meta property="og:title" content="🔞 This post is age-restricted">'+
+    '<meta property="og:description" content="Can&#39;t preview age-restricted posts."></head></html>',{headers:{'Content-Type':'text/html'}});
+  try {
+    cardResponse=url=>url.hostname==='fxinstagram.com'?new Response(null,{status:502}):restriction();
+    const result=await deliver(msg(raw));
+    assert.equal(result.state,'preview_restricted');
+    assert.deepEqual(result.methods,['sendMessage']);
+    assert.deepEqual(cardCalls,[first,backup]);
+    assert.equal(calls[0].data.text,'Shared by @TestSender\n\nPreview restricted by the source platform.');
+    assert.equal(calls[0].data.entities.find(e=>e.type==='text_link').url,official);
+    assert.equal(calls[0].data.link_preview_options.url,official);
+    assert.equal((await (await hook(result.body)).json()).duplicate,true);
+    // If the first response itself reports a restriction, never try another service.
+    cardResponse=restriction;
+    assert.equal((await deliver(msg(raw))).state,'preview_restricted');
+    assert.deepEqual(cardCalls,[first]);
+    // Transport failure is not proof of an age restriction.
+    cardResponse=()=>new Response(null,{status:503});
+    assert.equal((await deliver(msg(raw))).state,'preview_unconfirmed');
+    assert.equal(calls[0].data.text,'Shared by @TestSender');
+    // Worker access denial alone remains inconclusive, with no second probe.
+    cardResponse=()=>new Response(null,{status:403});
+    assert.equal((await deliver(msg(raw))).state,'preview_unconfirmed');
+    assert.deepEqual(cardCalls,[first]);
+    assert.equal(calls[0].data.link_preview_options.url,first);
+  } finally {cardResponse=undefined;}
 });
 
 test('a slower public Reel remains eligible, and unrestricted stills prefer a verified video fallback',async()=>{
@@ -960,7 +993,7 @@ test('metadata network permits only the two exact Reel paths and does not read v
   const calls=[];
   assert.equal(await selectInstagramCard(primary,async url=>{
     calls.push(url);return new Response(null,{status:403});
-  }),null);
+  }),primary);
   assert.deepEqual(calls,[primary.url]);
   assert.equal(await selectInstagramCard(primary,async()=>{throw Error('timeout');}),null);
 });

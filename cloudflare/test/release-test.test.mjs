@@ -123,7 +123,7 @@ test('unavailable Instagram Reel metadata fails before posting any test message'
   await f.issue();
   const response=await f.check();
   assert.equal(response.status,502);
-  assert.deepEqual(await response.json(),{ok:false,report:{platform:'Instagram',step:'render',network:[{method:'GET',status:502},{method:'GET',status:502}],diagnostic:'preview_unresolved'}});
+  assert.deepEqual(await response.json(),{ok:false,report:{platform:'Instagram',step:'render',network:[{method:'GET',status:502},{method:'GET',status:502}],diagnostic:'preview_unconfirmed'}});
   assert.equal(f.sent.length,0);
   assert.deepEqual(f.deletes(),[]);
   assert.equal(await f.receipt(),null);

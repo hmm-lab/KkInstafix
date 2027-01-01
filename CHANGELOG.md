@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.4.7] - 2026-12-31
+## [3.4.7] - 2027-01-01
 
 ### Fixed
 
+- Recognise the explicit age-restricted provider error card that lacks any matching media, preserve the original with compact sender attribution and a restriction notice, and distinguish transient Reel outages from missing or restricted cards.
 - Avoid cutting off slow but valid Reel metadata: 4.5-second primary and 5-second fallback timeouts; prefer verified video over an unrestricted still, but stop external fallback on reported age/login restrictions.
 - Verify matching metadata before replacing eligible first-link Reddit, Facebook, TikTok and X posts as well as Instagram Reels. Retain the source on definite missing or mismatched cards and inconclusive checks, including provider access denial. Preserve the existing Telegram route when only Worker access is denied; never download media or retry denied requests.
 - Keep the original on any confirmed rich-preview rejection, even after a successful native fallback.

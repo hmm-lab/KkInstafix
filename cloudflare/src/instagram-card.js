@@ -72,9 +72,12 @@ async function cardKind(url,matchesCanonical,net,timeout=PRIMARY_CARD_TIMEOUT,al
     const meta=metaTags(head);
     const title=meta.get('og:title')??'';
     const desc=meta.get('og:description')??'';
-    const restricted=/^(?:🔞\s*)?(?:age[- ]restricted\b|sign[- ]in required\b|login[- ]restricted\b|this (?:post|reel|video) is private\b)/i.test(desc.trim())||
-      /^(?:private (?:post|reel|video)|age[- ]restricted|login required|sign[- ]in required)/i.test(title.trim())||
-      /^(?:this video couldn't be loaded .*login-restricted|it may be private, removed, or unavailable)/i.test(desc.trim());
+    // Providers sometimes return a generic restriction card without a canonical
+    // URL or media (including mBedFX's explicit age-restricted title). Treat
+    // these notices as restrictions, not a missing card worth another probe.
+    const notice=/^(?:🔞\s*)?(?:age[- ]restricted\b|sign[- ]in required\b|login[- ](?:restricted|required)\b|private (?:post|reel|video)\b|this (?:post|reel|video) is (?:private|age[- ]restricted|login[- ]restricted)\b)/i;
+    const restricted=notice.test(desc.trim())||notice.test(title.trim())||
+      /^(?:this video couldn't be loaded .*login-restricted|it may be private, removed, or unavailable|can(?:'|&#39;|&apos;)t preview age[- ]restricted posts\b|instagram says this post is restricted\b)/i.test(desc.trim());
     const matches=matchesCanonical(meta.get('og:url'));
     const image=['og:image','og:image:url','og:image:secure_url'].some(k=>httpsMetadata(meta.get(k)));
     const video=['og:video','og:video:url','og:video:secure_url'].some(k=>httpsMetadata(meta.get(k)));
@@ -89,26 +92,39 @@ async function cardKind(url,matchesCanonical,net,timeout=PRIMARY_CARD_TIMEOUT,al
   }
 }
 
-export async function selectInstagramCard(rich,net) {
-  if(!rich?.url?.startsWith(primary))return rich;
+async function assessInstagramCard(rich,net) {
+  const valid=chosen=>({rich:chosen,reason:null});
+  const failed=reason=>({rich:null,reason});
+  if(!rich?.url?.startsWith(primary))return valid(rich);
   const code=instagramMetadataPath(rich.url);
   // Preserve the existing carousel-position handling; the check is only for
   // simple, canonical Reel paths (including resolved share codes).
-  if(!code)return rich;
+  if(!code)return valid(rich);
   const matches=canonical=>canonical===`https://www.instagram.com/reel/${code}/`||
     canonical===`https://www.instagram.com/reel/${code}`||
     canonical===`https://instagram.com/reel/${code}/`||
     canonical===`https://instagram.com/reel/${code}`;
   const status=await cardKind(rich.url,matches,net);
-  if(status==='video'||status==='restricted_cover')return rich;
-  if(status==='restricted'||status==='access_denied')return null;
+  if(status==='video'||status==='restricted_cover')return valid(rich);
+  if(status==='restricted')return failed('preview_restricted');
+  // A Worker-level denial is inconclusive, but never probe another provider
+  // after it. Keep the existing Telegram route and retain the user's source.
+  if(status==='access_denied')return {rich,reason:'preview_unconfirmed',accessDenied:true};
   const url=fallback+code+'/';
   const fallbackStatus=await cardKind(url,matches,net,FALLBACK_CARD_TIMEOUT);
-  // If the first service only has an unrestricted still, prefer video from
-  // the existing fallback. A real restricted cover never triggers another probe.
-  if(fallbackStatus==='video')return {...rich,name:'mBedFX',url};
-  if(status==='cover')return rich;
-  return ['cover','restricted_cover'].includes(fallbackStatus)?{...rich,name:'mBedFX',url}:null;
+  const alternate={...rich,name:'mBedFX',url};
+  if(fallbackStatus==='video')return valid(alternate);
+  if(status==='cover')return valid(rich);
+  if(['cover','restricted_cover'].includes(fallbackStatus))return valid(alternate);
+  if(fallbackStatus==='restricted')return failed('preview_restricted');
+  // Distinguish a transient outage from a definite invalid card. Do not retry
+  // or request media. The official native URL remains the only fallback here.
+  if([status,fallbackStatus].some(s=>s==='unconfirmed'||s==='access_denied'))return failed('preview_unconfirmed');
+  return failed('preview_unresolved');
+}
+
+export async function selectInstagramCard(rich,net) {
+  return (await assessInstagramCard(rich,net)).rich;
 }
 
 // A provider card must refer to the same official post. Never follow canonical
@@ -126,8 +142,7 @@ function matchesProviderCard(canonical,expected) {
 export async function checkRichPreview(rich,net) {
   if(!rich)return {rich:null,reason:null};
   if(rich.url.startsWith(primary)&&instagramMetadataPath(rich.url)) {
-    const chosen=await selectInstagramCard(rich,net);
-    return {rich:chosen,reason:chosen?null:'preview_unresolved'};
+    return assessInstagramCard(rich,net);
   }
   if(!otherPaths.some(p=>p.test(rich.url)))return {rich,reason:null};
   const allowText=rich.url.startsWith('https://r.embeds.now/')||rich.url.startsWith('https://fxtwitter.com/');
@@ -137,5 +152,6 @@ export async function checkRichPreview(rich,net) {
   // card. Let it try the existing route once, but keep the original message.
   if(status==='access_denied')return {rich,reason:'preview_unconfirmed',accessDenied:true};
   if(status==='unconfirmed')return {rich,reason:'preview_unconfirmed'};
+  if(status==='restricted')return {rich:null,reason:'preview_restricted'};
   return {rich:null,reason:'preview_unresolved'};
 }

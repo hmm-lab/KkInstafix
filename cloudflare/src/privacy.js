@@ -454,6 +454,12 @@ export async function handleCommand(command,msg,store,tg,env,ctx) {
   const nativePreview=resolved?.nativeUrl??preview;
   let keepReason=reason??((share&&enabled&&!rich)||(resolved&&!rich)?'preview_unresolved':null);
   if(reason)ctx.previewCheck=reason;
+  // Keep the compact clickable attribution; a restricted card is different
+  // from a timeout and cannot be made playable by another embed provider.
+  if(name==='automatic'&&reason==='preview_restricted') {
+    const note='\n\nPreview restricted by the source platform.';
+    if(text.length+note.length<=4096)text+=note;
+  }
   if(accessDenied)ctx.previewAccessDenied=true;
   await store.finishUpdate(ctx.updateId,'sending',Math.floor(Date.now()/1000));
   let requestedPreview;
